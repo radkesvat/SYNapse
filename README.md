@@ -1,0 +1,82 @@
+<h1 align="center">SYNapse</h1>
+
+<p align="center">
+  <strong>A lightweight TCP/IP stack in C for bare-metal and RTOS applications.</strong><br>
+  <em>Even pull requests get an ACK.</em>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#firmware-integration">Firmware integration</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+SYNapse is a fork of [lwIP](https://github.com/lwip-tcpip/lwip), independently maintained by [@radkesvat](https://github.com/radkesvat). It keeps lwIP's C APIs and `lwipopts.h` configuration model while reworking how TCP handles bursts of traffic, tight receive windows, and failed sends.
+
+Build for IPv4, IPv6, or both. Enable just the services your device needs, from DHCP and DNS to [MQTT](contrib/examples/mqtt) and [HTTP](contrib/examples/httpd).
+
+## Inside the TCP stack
+
+**What if the link drops just as your device sends an ACK?** Even if the first retry fails, SYNapse keeps the ACK pending. When the link comes back, the next TCP fast timer tick sends it without waiting for another packet from the peer. [See the regression test.](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp_state.c#L254-L289)
+
+| TCP scenario | What SYNapse does |
+| --- | --- |
+| A burst of in-order data arrives | **ACK coalescing** lets one cumulative ACK cover multiple segments. If there's outgoing data ready, it can carry the ACK. |
+| A fast retransmit fails | At the next retransmission timeout, TCP [retries the missing segment first](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L833-L882). |
+| The peer advertises a smaller window | TCP can [split queued data](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2196-L2241) without losing bytes or sending `FIN` too early. |
+| TCP timestamps leave little room for data | [`tcp_write()` accounts for option padding](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2250-L2313) when sizing the payload. |
+
+## Quick start
+
+Run the unit tests on Ubuntu. They use a simulated network interface, so you can start without a board.
+
+```sh
+sudo apt install git build-essential check cmake
+git clone https://github.com/radkesvat/SYNapse.git
+cd SYNapse
+make -C contrib/ports/unix/check check
+```
+
+Build the Linux example from the repository root. The copy step preserves any existing `lwipcfg.h`.
+
+```sh
+cfg=contrib/examples/example_app/lwipcfg.h
+test -f "$cfg" || cp "$cfg.example" "$cfg"
+cmake -S . -B build
+cmake --build build --target example_app
+```
+
+The example builds in `build/contrib/ports/unix/example_app/`. Review the [network settings](contrib/examples/example_app/lwipcfg.h.example) before running it.
+
+## Firmware integration
+
+Already using lwIP? Point `LWIP_DIR` at this checkout and start with your existing port, network driver, and `lwipopts.h`. Rebuild and run your board tests before switching over.
+
+- **Bare metal** — Set `NO_SYS=1`, use the callback API, and call `sys_check_timeouts()` from your main loop. See the [sample loop](doc/NO_SYS_SampleCode.c).
+- **RTOS** — Set `NO_SYS=0`, provide a `sys_arch` port, and use [Netconn](src/include/lwip/api.h) or [BSD-style sockets](src/include/lwip/sockets.h) from application tasks.
+
+For CMake projects, [BUILDING](BUILDING) shows how to link `lwipcore` and set your include paths. The [configuration reference](src/include/lwip/opt.h) lists the defaults you can override.
+
+## Performance
+
+To measure receive throughput, set `LWIP_LWIPERF_APP` to `1` in the example's `lwipcfg.h` and rebuild. With the [lwiperf server](contrib/examples/lwiperf/lwiperf_example.c) running, use **iperf 2** on a second machine. Replace `192.0.2.10` with the target's IP address.
+
+```sh
+iperf -c 192.0.2.10 -p 5001 -t 30 -i 5
+```
+
+For a fair comparison with upstream lwIP, keep the board, driver, compiler flags, TCP window, and buffer sizes the same. To see the effect of ACK coalescing, count ACK-only packets per MiB received alongside throughput and CPU usage.
+
+## Contributing
+
+I review pull requests here on GitHub. If you're bringing over a patch from lwIP, keep the original author credit and link to the upstream discussion.
+
+- [Report a bug](https://github.com/radkesvat/SYNapse/issues/new) with your target, configuration, and the smallest example that reproduces it. A failing test on its own is welcome.
+- [Open a pull request](https://github.com/radkesvat/SYNapse/compare) with the change and how you tested it. For performance work, include before-and-after measurements and the setup you used.
+
+## Credits and license
+
+Adam Dunkels created lwIP at the Swedish Institute of Computer Science. SYNapse builds on the work of the lwIP community and is maintained independently.
+
+See [COPYING](COPYING) for the original BSD license. Some components carry additional notices and acknowledgments in their source files.
