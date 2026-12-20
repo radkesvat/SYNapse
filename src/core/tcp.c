@@ -415,6 +415,7 @@ tcp_free(struct tcp_pcb *pcb)
   LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_free: LISTEN", pcb->state != LISTEN);
   tcp_rack_timer_cancel(pcb);
+  tcp_pacing_cancel(pcb);
 #if LWIP_TCP_ACK_BATCH
   tcp_ack_batch_cancel(pcb);
 #endif
@@ -2466,9 +2467,10 @@ void
 tcp_pcb_purge(struct tcp_pcb *pcb)
 {
   LWIP_ERROR("tcp_pcb_purge: invalid pcb", pcb != NULL, return);
-#if LWIP_TCP_RACK
+#if LWIP_TCP_RACK || LWIP_TCP_PACING
   if (pcb->state != LISTEN) {
     tcp_rack_timer_cancel(pcb);
+    tcp_pacing_cancel(pcb);
   }
 #endif
 #if LWIP_TCP_ACK_BATCH

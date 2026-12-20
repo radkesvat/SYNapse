@@ -9,6 +9,33 @@
 #include <pthread.h>
 #endif
 
+#ifdef TEST_CLOCK_US
+static _Thread_local u64_t clock_us;
+
+u64_t
+test_now_us(void)
+{
+  return clock_us;
+}
+
+void
+test_advance_us(unsigned us)
+{
+  clock_us += us;
+}
+
+u32_t
+sys_now(void)
+{
+  return (u32_t)(clock_us / 1000U);
+}
+
+void
+test_advance(unsigned ms)
+{
+  clock_us += (u64_t)ms * 1000U;
+}
+#else
 static _Thread_local u32_t now;
 
 u32_t
@@ -22,6 +49,7 @@ test_advance(unsigned ms)
 {
   now += ms;
 }
+#endif
 
 unsigned int
 lwip_port_rand(void)
@@ -72,7 +100,11 @@ main(void)
 #else
   lwip_init();
 #endif
-#ifdef TEST_TCP_RECOVERY
+#ifdef TEST_TCP_CC
+#if LWIP_TCP_PACING
+  test_pacing();
+#endif
+#elif defined(TEST_TCP_RECOVERY)
 #if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
   test_rack_timer();
 #endif
@@ -94,7 +126,7 @@ main(void)
 #if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
   test_rack_isolation();
 #endif
-#else
+#elif !defined(TEST_TCP_CC)
   test_instance();
   test_parallel();
 #if PPP_SUPPORT

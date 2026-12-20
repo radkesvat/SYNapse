@@ -9,6 +9,7 @@
 #if LWIP_MULTI_INSTANCE
 #include "lwip/priv/instance.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcp_pacing.h"
 #include "lwip/netif.h"
 #include "lwip/mem.h"
 #include "lwip/memp.h"
@@ -345,6 +346,8 @@ lwip_instance_poll(lwip_instance_t *instance, unsigned budget)
   if (budget) {
     budget -= lwip_timeouts_poll(budget);
   }
+#elif LWIP_TCP && LWIP_TCP_PACING
+  budget -= tcp_pacing_run(tcp_now_us(), budget);
 #endif
 #if ENABLE_LOOPBACK
   if (budget && !instance->loopback_first) {
@@ -357,23 +360,54 @@ lwip_instance_poll(lwip_instance_t *instance, unsigned budget)
   return ERR_OK;
 }
 
+static int
+loopback_pending(void)
+{
+#if ENABLE_LOOPBACK
+  struct netif *netif;
+  NETIF_FOREACH(netif)
+  {
+    if (netif->loop_first != NULL) {
+      return 1;
+    }
+  }
+#endif
+  return 0;
+}
+
+#if LWIP_TCP && LWIP_TCP_PACING
+u64_t
+lwip_instance_next_timeout_us(lwip_instance_t *instance)
+{
+  u64_t delay = SYS_TIMEOUTS_SLEEPTIME_INFINITE_US;
+  if (lwip_instance_enter(instance) == ERR_OK) {
+    if (!instance->quiesced) {
+#if LWIP_TIMERS
+      delay = loopback_pending() ? 0 : sys_timeouts_sleeptime_us();
+#else
+      delay = loopback_pending() ? 0 : tcp_pacing_sleeptime_us();
+#endif
+    }
+    lwip_instance_leave(instance);
+  }
+  return delay;
+}
+#endif
+
 u32_t
 lwip_instance_next_timeout(lwip_instance_t *instance)
 {
+#if LWIP_TCP && LWIP_TCP_PACING
+  return tcp_pacing_delay_ms(lwip_instance_next_timeout_us(instance));
+#else
   u32_t delay = SYS_TIMEOUTS_SLEEPTIME_INFINITE;
   if (lwip_instance_enter(instance) == ERR_OK) {
     if (!instance->quiesced) {
-#if ENABLE_LOOPBACK
-      struct netif *netif;
-      NETIF_FOREACH(netif)
-      {
-        if (netif->loop_first != NULL) {
-          delay = 0;
-        }
+      if (loopback_pending()) {
+        delay = 0;
       }
-#endif
 #if LWIP_TIMERS
-      if (delay != 0) {
+      else {
         delay = sys_timeouts_sleeptime();
       }
 #endif
@@ -381,6 +415,7 @@ lwip_instance_next_timeout(lwip_instance_t *instance)
     lwip_instance_leave(instance);
   }
   return delay;
+#endif
 }
 
 err_t
@@ -456,6 +491,10 @@ release_protocols(void)
   }
 #if LWIP_TIMERS
   lwip_timeouts_cleanup();
+#endif
+#if LWIP_TCP && LWIP_TCP_PACING
+  LWIP_ASSERT("pacing deadline after TCP shutdown",
+              tcp_pacing_sleeptime_us() == SYS_TIMEOUTS_SLEEPTIME_INFINITE_US);
 #endif
 }
 

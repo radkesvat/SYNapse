@@ -61,6 +61,18 @@ extern "C" {
  */
 #define SYS_TIMEOUTS_SLEEPTIME_INFINITE 0xFFFFFFFF
 
+#if LWIP_TCP && LWIP_TCP_PACING
+/** No wakeup requested by a microsecond deadline API. */
+#define SYS_TIMEOUTS_SLEEPTIME_INFINITE_US ((u64_t) - 1)
+
+/** Ports using manual or custom timers call these under the usual core
+ * lock or owner scope, outside input and ACK batches. Recheck after stack
+ * work. A zero delay requests another turn. Each expiry spends one unit
+ * of the supplied budget. Built-in timers already service the pacer. */
+u64_t tcp_pacing_sleeptime_us(void);
+unsigned tcp_pacing_poll(unsigned budget);
+#endif
+
 /** Function prototype for a stack-internal timer function that has to be
  * called at a defined interval */
 typedef void (* lwip_cyclic_timer_handler)(void);
@@ -120,6 +132,11 @@ void sys_untimeout(sys_timeout_handler handler, void *arg);
 void sys_restart_timeouts(void);
 u32_t sys_check_timeouts(void);
 u32_t sys_timeouts_sleeptime(void);
+#if LWIP_TCP && LWIP_TCP_PACING && !LWIP_TIMERS_CUSTOM
+/** Time until the next timer or paced send, in microseconds. Returns
+ * SYS_TIMEOUTS_SLEEPTIME_INFINITE_US when nothing is scheduled. */
+u64_t sys_timeouts_sleeptime_us(void);
+#endif
 
 #if LWIP_TESTMODE
 struct sys_timeo** sys_timeouts_get_next_timeout(void);

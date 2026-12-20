@@ -23,5 +23,7 @@ void test_allocator(void);
 void test_instance(void);
 void test_parallel(void);
 void test_advance(unsigned ms);
+void test_advance_us(unsigned us);
+void test_pacing(void);
 
 #endif

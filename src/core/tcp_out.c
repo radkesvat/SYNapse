@@ -1284,7 +1284,8 @@ tcp_output_retries(struct tcp_pcb *pcb, struct netif *netif, u32_t wnd)
     if (!tcp_rack_retry_pending(pcb, retry)) {
       continue;
     }
-    if (tcp_output_segment_busy(retry) || !tcp_rack_sendable(pcb, retry, wnd)) {
+    if (tcp_output_segment_busy(retry) || !tcp_rack_sendable(pcb, retry, wnd) ||
+        !tcp_pacing_allow(pcb, retry->len)) {
       break;
     }
     err = tcp_output_segment(retry, pcb, netif);
@@ -1301,18 +1302,32 @@ tcp_output_retries(struct tcp_pcb *pcb, struct netif *netif, u32_t wnd)
 }
 #endif
 
+/* Defer this walk until we actually append a segment. A paced sender may
+ * see many ACKs or application writes before its next departure. */
+static struct tcp_seg *
+tcp_output_tail(const struct tcp_pcb *pcb)
+{
+  struct tcp_seg *useg;
+  /* useg should point to last segment on unacked queue */
+  useg = pcb->unacked;
+  if (useg != NULL) {
+    for (; useg->next != NULL; useg = useg->next);
+  }
+  return useg;
+}
+
 /**
  * @ingroup tcp_raw
- * Find out what we can send and send it
+ * Send eligible segments. Paced data may remain queued until its deadline.
  *
  * @param pcb Protocol control block for the TCP connection to send data
- * @return ERR_OK if data has been sent or nothing to send
+ * @return ERR_OK if data has been sent or nothing is eligible now
  *         another err_t on error
  */
 err_t
 tcp_output(struct tcp_pcb *pcb)
 {
-  struct tcp_seg *seg, *useg;
+  struct tcp_seg *seg, *useg = NULL;
   u32_t wnd, snd_nxt;
   err_t err;
   struct netif *netif = NULL;
@@ -1339,6 +1354,7 @@ tcp_output(struct tcp_pcb *pcb)
     return ERR_OK;
   }
 
+  tcp_pacing_cancel(pcb);
   wnd = LWIP_MIN(pcb->snd_wnd, pcb->cwnd);
 
   seg = pcb->unsent;
@@ -1422,11 +1438,6 @@ tcp_output(struct tcp_pcb *pcb)
   /* Stop persist timer, above conditions are not active */
   pcb->persist_backoff = 0;
 
-  /* useg should point to last segment on unacked queue */
-  useg = pcb->unacked;
-  if (useg != NULL) {
-    for (; useg->next != NULL; useg = useg->next);
-  }
   /* data available and window allows it to be sent? */
   while (seg != NULL && TCP_RACK_SENDABLE(pcb, seg, wnd)) {
     LWIP_ASSERT("RST not expected here!",
@@ -1451,6 +1462,9 @@ tcp_output(struct tcp_pcb *pcb)
     ++i;
 #endif /* TCP_CWND_DEBUG */
 
+    if (!tcp_pacing_allow(pcb, seg->len)) {
+      break;
+    }
     if (pcb->state != SYN_SENT) {
       TCPH_SET_FLAG(seg->tcphdr, TCP_ACK);
     }
@@ -1485,6 +1499,9 @@ tcp_output(struct tcp_pcb *pcb)
         useg = seg;
         /* unacked list is not empty? */
       } else {
+        if (useg == NULL) {
+          useg = tcp_output_tail(pcb);
+        }
         /* In the case of fast retransmit, the packet should not go to the tail
          * of the unacked queue, but rather somewhere before it. We need to check for
          * this case. -STJ Jul 27, 2004 */
@@ -1520,8 +1537,8 @@ tcp_output(struct tcp_pcb *pcb)
 
 output_done:
   tcp_clear_flags(pcb, TF_NAGLEMEMERR);
-#if LWIP_TCP_ACK_BATCH
-  /* Nagle can hold a short write behind unacknowledged data. If no segment
+#if LWIP_TCP_ACK_BATCH || LWIP_TCP_PACING
+  /* Nagle or pacing can hold a write behind unacknowledged data. If no segment
      carried the required ACK, send just the ACK and leave the write queued. */
   if ((pcb->flags & TF_ACK_NOW) && (pcb->state != SYN_SENT)) {
     return tcp_send_empty_ack(pcb);
@@ -1780,9 +1797,16 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 #if LWIP_TCP_ACK_BATCH
   tcp_commit_advertisement(pcb, &advertised, err);
 #endif
-#if LWIP_TCP_RACK
+#if LWIP_TCP_PACING || LWIP_TCP_RACK
   if (err == ERR_OK) {
+    tcp_pacing_sent(pcb, seg->len);
+#if LWIP_TCP_RACK
     tcp_rack_on_transmit(pcb, seg, send_time);
+#endif
+#if LWIP_TCP_PACING
+  } else if (seg->len && (err == ERR_MEM || err == ERR_BUF || err == ERR_WOULDBLOCK)) {
+    tcp_pacing_retry(pcb);
+#endif
   }
 #endif
 

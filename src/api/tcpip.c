@@ -83,28 +83,28 @@ tcpip_mbox_fetch(sys_mbox_t* mbox, void** msg)
 
 #else /* !LWIP_TIMERS */
 
-#if TCP_RACK_PRECISE_TIMERS && LWIP_TCPIP_CORE_LOCKING
-static u8_t tcpip_rack_wake_pending;
+#if TCP_SENDER_TIMER_WAKEUP
+static u8_t tcpip_sender_wake_pending;
 
 static void
-tcpip_rack_wakeup(void *arg)
+tcpip_sender_wakeup(void *arg)
 {
   /* The mailbox loop reads the new deadline after every message. */
   LWIP_UNUSED_ARG(arg);
-  tcpip_rack_wake_pending = 0;
+  tcpip_sender_wake_pending = 0;
 }
 
 static void
-tcpip_rack_notify(void)
+tcpip_sender_notify(void)
 {
   /* A lock holder moved the next timeout forward while the TCP/IP thread
    * slept. Never block under the core lock. A full inbox already wakes it.
    * No PCB reference escapes, even if a close races the pending wake. */
   static struct tcpip_msg wake;
-  if (!tcpip_rack_wake_pending) {
+  if (!tcpip_sender_wake_pending) {
     wake.type = TCPIP_MSG_CALLBACK_STATIC;
-    wake.msg.cb.function = tcpip_rack_wakeup;
-    tcpip_rack_wake_pending = sys_mbox_trypost(&tcpip_mbox, &wake) == ERR_OK;
+    wake.msg.cb.function = tcpip_sender_wakeup;
+    tcpip_sender_wake_pending = sys_mbox_trypost(&tcpip_mbox, &wake) == ERR_OK;
   }
 }
 #endif
@@ -131,14 +131,14 @@ again:
     goto again;
   }
 
-#if TCP_RACK_PRECISE_TIMERS && LWIP_TCPIP_CORE_LOCKING
-  tcp_rack_timer_wait(tcpip_rack_notify);
+#if TCP_SENDER_TIMER_WAKEUP
+  tcp_sender_timer_wait(tcpip_sender_notify);
 #endif
   UNLOCK_TCPIP_CORE();
   res = sys_arch_mbox_fetch(mbox, msg, sleeptime == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? 0 : sleeptime);
   LOCK_TCPIP_CORE();
-#if TCP_RACK_PRECISE_TIMERS && LWIP_TCPIP_CORE_LOCKING
-  tcp_rack_timer_wait(NULL);
+#if TCP_SENDER_TIMER_WAKEUP
+  tcp_sender_timer_wait(NULL);
 #endif
   if (sleeptime != SYS_TIMEOUTS_SLEEPTIME_INFINITE && res == SYS_ARCH_TIMEOUT) {
     /* If a SYS_ARCH_TIMEOUT value is returned, a timeout occurred

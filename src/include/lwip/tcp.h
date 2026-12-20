@@ -50,6 +50,7 @@
 #include "lwip/err.h"
 #include "lwip/ip6.h"
 #include "lwip/ip6_addr.h"
+#include "lwip/priv/tcp_pacing.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -367,6 +368,9 @@ struct tcp_pcb {
   /* congestion avoidance/control variables */
   tcpwnd_size_t cwnd;
   tcpwnd_size_t ssthresh;
+#if LWIP_TCP_PACING
+  struct tcp_pacing pacing;
+#endif
 
   /* first byte following last rto byte */
   u32_t rto_end;

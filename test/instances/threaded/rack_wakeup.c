@@ -1,9 +1,14 @@
-/* A sender holding the core lock schedules an earlier RACK deadline while
+/* A sender holding the core lock schedules an earlier TCP deadline while
  * the TCP/IP thread is waiting in the actual Unix mailbox. Linker wrappers
  * let this test control the clock and join the normally permanent thread. */
 #include "../test.h"
-#include "../rack_flight.h"
 #include "lwip/tcpip.h"
+#if LWIP_TCP_PACING
+#include "lwip/tcp.h"
+#include "lwip/priv/tcp_rack_timer.h"
+#else
+#include "../rack_flight.h"
+#endif
 #include <pthread.h>
 #include <semaphore.h>
 
@@ -57,8 +62,8 @@ __wrap_sys_arch_mbox_fetch(sys_mbox_t *box, void **msg, u32_t timeout)
     now += timeout;
     return SYS_ARCH_TIMEOUT;
   }
-  /* The driver still held the segment at expiry, so the thread can sleep
-   * again without waiting for another probe or a zero-timeout loop. */
+  /* Neither a blocked probe nor an expired pacing deadline should leave
+   * work queued or cause a zero-timeout loop. */
   CHECK(waits == 3 && timeout == (finite_wait ? 990U : 0U));
   mailbox = box;
   pthread_exit(NULL);
@@ -83,21 +88,37 @@ ready(void *arg)
 int
 main(int argc, char **argv)
 {
+#if LWIP_TCP_PACING
+  struct tcp_pcb pcb = { 0 };
+#else
   struct rack_flight f = { 0 };
+#endif
   LWIP_UNUSED_ARG(argv);
   finite_wait = argc > 1;
   CHECK(sem_init(&entered, 0, 0) == 0);
   tcpip_init(ready, NULL);
   CHECK(sem_wait(&entered) == 0);
   LOCK_TCPIP_CORE();
+#if LWIP_TCP_PACING
+  /* A queued sender with no SACK negotiation and no unacked segments.
+   * Change its rate while the initial mailbox wake is still pending. */
+  pcb.state = ESTABLISHED;
+  tcp_pacing_set_rate(&pcb, 2000, 100);
+  CHECK(tcp_pacing_allow(&pcb, 100));
+  tcp_pacing_sent(&pcb, 100);
+  CHECK(!tcp_pacing_allow(&pcb, 100));
+  CHECK(sys_timeouts_sleeptime() == 50);
+  tcp_pacing_set_rate(&pcb, 10000, 100);
+#else
   rack_arm(&f, 50);
   rack_arm(&f, 10);
+#endif
   CHECK(sys_timeouts_sleeptime() == 10);
   UNLOCK_TCPIP_CORE();
 
   CHECK(pthread_join(worker, NULL) == 0);
   LOCK_TCPIP_CORE();
-  tcp_rack_timer_wait(NULL);
+  tcp_sender_timer_wait(NULL);
   CHECK(sys_arch_mbox_tryfetch(mailbox, NULL) == SYS_MBOX_EMPTY);
   if (finite_wait) {
     sys_untimeout(unexpected, NULL);

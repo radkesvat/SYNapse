@@ -12,7 +12,7 @@
 #define MEMP_NUM_UDP_PCB 24
 
 #define TCP_MSS 1460
-#ifdef TEST_TCP_RECOVERY
+#if defined(TEST_TCP_RECOVERY) || defined(TEST_TCP_CC)
 /* Keep a twelve-segment flight plus new data pending during recovery. */
 #define TCP_SND_BUF (16 * TCP_MSS)
 #else
@@ -41,6 +41,12 @@
 #define MEM_LIBC_MALLOC LWIP_INSTANCE_SHARED_MEMORY
 #define SYS_LIGHTWEIGHT_PROT LWIP_INSTANCE_SHARED_MEMORY
 #define MEM_STATS 1
+
+#ifdef TEST_CLOCK_US
+#include <stdint.h>
+uint64_t test_now_us(void);
+#define LWIP_HOOK_TCP_NOW_US() test_now_us()
+#endif
 
 #ifdef TEST_CUSTOM_SLOT
 struct lwip_instance;

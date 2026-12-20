@@ -1402,6 +1402,13 @@ void lwip_instance_assert_current(void);
 #define LWIP_TCP_RACK 0
 #endif
 
+/** Pace TCP data at the controller's requested rate. Ports can provide
+ * LWIP_HOOK_TCP_NOW_US() for a monotonic 64-bit microsecond clock.
+ * The default uses sys_now() with millisecond precision. */
+#if !defined LWIP_TCP_PACING || defined __DOXYGEN__
+#define LWIP_TCP_PACING 0
+#endif
+
 /**
  * LWIP_TCP_MAX_SACK_NUM: The maximum number of SACK values to include in TCP segments.
  * Must be at least 1, but is only used if LWIP_TCP_SACK_OUT is enabled.
@@ -2914,6 +2921,15 @@ void lwip_instance_assert_current(void);
 #ifdef __DOXYGEN__
 #define LWIP_HOOK_IP4_ID()
 #define LWIP_HOOK_IP6_FRAG_ID()
+#endif
+
+/**
+ * LWIP_HOOK_TCP_NOW_US(): Return a monotonic u64_t timestamp in microseconds
+ * for TCP delivery samples and pacing. Supply a fresh value within a burst.
+ * The port must also implement the existing millisecond sys_now() clock.
+ */
+#ifdef __DOXYGEN__
+#define LWIP_HOOK_TCP_NOW_US()
 #endif
 
 /**

@@ -44,6 +44,7 @@
 #include "lwip/timeouts.h"
 #include "lwip/priv/instance.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcp_pacing.h"
 #include "lwip/priv/tcp_rack_timer.h"
 #if TCP_RACK_PRECISE_TIMERS
 #include "lwip/priv/tcp_rack.h"
@@ -195,24 +196,39 @@ next_deadline(u32_t *due)
   return TIMEOUT_LIST;
 }
 
-#if TCP_RACK_PRECISE_TIMERS
-#if !NO_SYS && LWIP_TCPIP_CORE_LOCKING
+#if TCP_SENDER_TIMER_WAKEUP
 /* The TCP/IP thread can be blocked in its mailbox while another caller
  * holds the core lock. Record the deadline it used, including no deadline. */
-static void (*rack_wakeup)(void);
-static u32_t rack_wait_until;
-static enum timeout_source rack_wait_source;
+static void (*sender_wakeup)(void);
+static u32_t sender_wait_until;
+static int sender_wait_forever;
 
 void
-tcp_rack_timer_wait(void (*notify)(void))
+tcp_sender_timer_wait(void (*notify)(void))
 {
-  rack_wakeup = notify;
+  sender_wakeup = notify;
   if (notify != NULL) {
-    rack_wait_source = next_deadline(&rack_wait_until);
+    u32_t delay = sys_timeouts_sleeptime();
+    sender_wait_forever = delay == SYS_TIMEOUTS_SLEEPTIME_INFINITE;
+    sender_wait_until = sys_now() + delay;
+  }
+}
+
+void
+tcp_sender_timer_changed(void)
+{
+  if (sender_wakeup != NULL) {
+    u32_t delay = sys_timeouts_sleeptime();
+    if (delay != SYS_TIMEOUTS_SLEEPTIME_INFINITE &&
+        (sender_wait_forever || TIME_LESS_THAN(sys_now() + delay, sender_wait_until))) {
+      sender_wakeup();
+      sender_wakeup = NULL;
+    }
   }
 }
 #endif
 
+#if TCP_RACK_PRECISE_TIMERS
 /* With the root at index 1, each bit below the leading 1 selects a child.
  * Only insertion and removal need an index, to find the last position. */
 static struct tcp_pcb *
@@ -368,11 +384,8 @@ tcp_rack_timer_update(struct tcp_pcb *pcb)
   }
   pcb->rack_timer_due = due - heap->offset;
   rack_reorder(heap, pcb);
-#if !NO_SYS && LWIP_TCPIP_CORE_LOCKING
-  if (rack_wakeup != NULL && (rack_wait_source == TIMEOUT_NONE || TIME_LESS_THAN(due, rack_wait_until))) {
-    rack_wakeup();
-    rack_wakeup = NULL;
-  }
+#if TCP_SENDER_TIMER_WAKEUP
+  tcp_sender_timer_changed();
 #endif
 }
 #endif /* TCP_RACK_PRECISE_TIMERS */
@@ -657,11 +670,17 @@ static u32_t
 check_timeouts(unsigned *remaining)
 {
   u32_t now;
+#if LWIP_TCP && LWIP_TCP_PACING
+  u64_t now_us;
+#endif
 
   LWIP_ASSERT_CORE_LOCKED();
 
   /* Process only timers expired at the start of the function. */
   now = sys_now();
+#if LWIP_TCP && LWIP_TCP_PACING
+  now_us = tcp_now_us();
+#endif
 
   do {
     struct sys_timeo *tmptimeout;
@@ -673,13 +692,24 @@ check_timeouts(unsigned *remaining)
     PBUF_CHECK_FREE_OOSEQ();
 
     source = next_deadline(&due);
-    if (source == TIMEOUT_NONE) {
-      return SYS_TIMEOUTS_SLEEPTIME_INFINITE;
-    }
-
-    if (TIME_LESS_THAN(now, due)) {
-      u32_t ret = (u32_t)(due - now);
-      LWIP_ASSERT("invalid sleeptime", ret <= LWIP_MAX_TIMEOUT);
+    if (source == TIMEOUT_NONE || TIME_LESS_THAN(now, due)) {
+      u32_t ret = source == TIMEOUT_NONE ? SYS_TIMEOUTS_SLEEPTIME_INFINITE : (u32_t)(due - now);
+#if LWIP_TCP && LWIP_TCP_PACING
+      u32_t delay = tcp_pacing_delay_ms(tcp_pacing_delay(now_us));
+#endif
+      LWIP_ASSERT("invalid sleeptime", source == TIMEOUT_NONE || ret <= LWIP_MAX_TIMEOUT);
+#if LWIP_TCP && LWIP_TCP_PACING
+      /* Give already-due maintenance and recovery timers priority. Recheck
+       * after each paced output, which can change the other queues. */
+      if (delay == 0 && (remaining == NULL || *remaining != 0)) {
+        if (remaining != NULL) {
+          --*remaining;
+        }
+        tcp_pacing_run(now_us, 1);
+        continue;
+      }
+      ret = LWIP_MIN(ret, delay);
+#endif
       return ret;
     }
 
@@ -780,6 +810,8 @@ sys_restart_timeouts(void)
   u32_t base;
   struct sys_timeo *t;
 
+  /* Pacing credit follows elapsed time across sleep. Its burst limit
+   * still applies, so these one-shot sends require no rebasing. */
   if (next_deadline(&base) == TIMEOUT_NONE) {
     return;
   }
@@ -797,8 +829,8 @@ sys_restart_timeouts(void)
 /** Return the time left before the next timeout is due. If no timeouts are
  * enqueued, returns 0xffffffff
  */
-u32_t
-sys_timeouts_sleeptime(void)
+static u32_t
+timer_sleeptime(void)
 {
   u32_t now, due;
 
@@ -815,6 +847,26 @@ sys_timeouts_sleeptime(void)
     LWIP_ASSERT("invalid sleeptime", ret <= LWIP_MAX_TIMEOUT);
     return ret;
   }
+}
+
+#if LWIP_TCP && LWIP_TCP_PACING
+u64_t
+sys_timeouts_sleeptime_us(void)
+{
+  u32_t delay = timer_sleeptime();
+  u64_t pacing = tcp_pacing_sleeptime_us();
+  return delay == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? pacing : LWIP_MIN((u64_t)delay * 1000U, pacing);
+}
+#endif
+
+u32_t
+sys_timeouts_sleeptime(void)
+{
+#if LWIP_TCP && LWIP_TCP_PACING
+  return tcp_pacing_delay_ms(sys_timeouts_sleeptime_us());
+#else
+  return timer_sleeptime();
+#endif
 }
 
 #else /* LWIP_TIMERS && !LWIP_TIMERS_CUSTOM */

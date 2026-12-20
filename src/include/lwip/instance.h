@@ -89,6 +89,13 @@ err_t lwip_instance_poll(lwip_instance_t *instance, unsigned budget);
  * has quiesced or selection failed. */
 u32_t lwip_instance_next_timeout(lwip_instance_t *instance);
 
+#if (LWIP_TCP && LWIP_TCP_PACING) || defined(__DOXYGEN__)
+/** Like lwip_instance_next_timeout(), in microseconds, including pacing
+ * deadlines. Returns SYS_TIMEOUTS_SLEEPTIME_INFINITE_US for no wakeup.
+ * Service the deadline with lwip_instance_poll() as usual. */
+u64_t lwip_instance_next_timeout_us(lwip_instance_t *instance);
+#endif
+
 /** Stop input and polling outside all scopes and batches. Free PPP links
  * first. A quiesced stack can still be entered for owner cleanup. */
 err_t lwip_instance_quiesce(lwip_instance_t *instance);

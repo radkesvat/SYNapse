@@ -6,6 +6,9 @@ LWIP_MODULE(strings)
 #if LWIP_TCP
 LWIP_MODULE(tcp)
 LWIP_MODULE(tcp_in)
+#if LWIP_TCP_PACING
+LWIP_MODULE(pacing)
+#endif
 #if LWIP_TCP_ACK_BATCH
 LWIP_MODULE(ack)
 #endif

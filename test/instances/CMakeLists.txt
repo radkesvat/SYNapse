@@ -67,6 +67,20 @@ add_sender_test(rack_no_ts  1 0 0 1 LWIP_TCP_SACK_OUT=0 LWIP_TCP_TIMESTAMPS=0 LW
 add_sender_test(rack_ack    1 1 1 1 LWIP_TCP_TIMESTAMPS=1)
 add_sender_test(rack_manual 0 0 1 1 LWIP_TIMERS=0 LWIP_NOASSERT=1)
 
+# Exercise pacing with both the wrapping sys_now() and a microsecond clock.
+function(add_cc_test name multi shared ack)
+    add_raw_test(${name} main.c ${multi} ${shared} ${ack})
+    target_sources(${name} PRIVATE pacing.c)
+    target_compile_definitions(${name} PRIVATE TEST_TCP_CC=1 LWIP_TCP_PACING=1 ${ARGN})
+    if(shared)
+        target_link_libraries(${name} PRIVATE Threads::Threads)
+    endif()
+endfunction()
+
+add_cc_test(pacing        0 0 0)
+add_cc_test(pacing_manual 0 0 0 LWIP_TIMERS=0)
+add_cc_test(pacing_instance_manual 1 0 0 TEST_CLOCK_US=1 LWIP_TIMERS=0)
+
 add_stack_test(single_netif  1 0 1)
 target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)
 
@@ -102,18 +116,23 @@ add_test(NAME instance_example COMMAND instance_example)
 
 # The Unix mailbox fixture wraps the clock and thread entry with GNU ld.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
-    add_executable(rack_wakeup threaded/rack_wakeup.c ${core}
-        "${lwip}/src/api/tcpip.c"
-        "${lwip}/contrib/ports/unix/port/sys_arch.c")
-    target_compile_features(rack_wakeup PRIVATE c_std_11)
-    target_include_directories(rack_wakeup PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/threaded"
-        "${lwip}/src/include"
-        "${lwip}/contrib/ports/unix/port/include")
-    target_link_libraries(rack_wakeup PRIVATE Threads::Threads)
-    target_link_options(rack_wakeup PRIVATE
-        "LINKER:--wrap=sys_now,--wrap=sys_thread_new,--wrap=sys_arch_mbox_fetch")
-    add_test(NAME rack_wakeup_infinite COMMAND rack_wakeup)
-    add_test(NAME rack_wakeup_finite COMMAND rack_wakeup finite)
-    set_tests_properties(rack_wakeup_infinite rack_wakeup_finite PROPERTIES TIMEOUT 15)
+    function(add_wakeup_test name)
+        add_executable(${name} threaded/rack_wakeup.c ${core}
+            "${lwip}/src/api/tcpip.c"
+            "${lwip}/contrib/ports/unix/port/sys_arch.c")
+        target_compile_features(${name} PRIVATE c_std_11)
+        target_include_directories(${name} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/threaded"
+            "${lwip}/src/include"
+            "${lwip}/contrib/ports/unix/port/include")
+        target_link_libraries(${name} PRIVATE Threads::Threads)
+        target_link_options(${name} PRIVATE
+            "LINKER:--wrap=sys_now,--wrap=sys_thread_new,--wrap=sys_arch_mbox_fetch")
+        add_test(NAME ${name}_infinite COMMAND ${name})
+        add_test(NAME ${name}_finite COMMAND ${name} finite)
+        set_tests_properties(${name}_infinite ${name}_finite PROPERTIES TIMEOUT 15)
+    endfunction()
+    add_wakeup_test(rack_wakeup)
+    add_wakeup_test(pacing_wakeup)
+    target_compile_definitions(pacing_wakeup PRIVATE LWIP_TCP_PACING=1)
 endif()
