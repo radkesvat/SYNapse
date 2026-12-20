@@ -724,6 +724,7 @@
     <ClCompile Include="..\..\..\..\src\core\dns.c" />
     <ClCompile Include="..\..\..\..\src\core\inet_chksum.c" />
     <ClCompile Include="..\..\..\..\src\core\init.c" />
+    <ClCompile Include="..\..\..\..\src\core\instance.c" />
     <ClCompile Include="..\..\..\..\src\core\mem.c" />
     <ClCompile Include="..\..\..\..\src\core\memp.c" />
     <ClCompile Include="..\..\..\..\src\core\netif.c" />
@@ -734,6 +735,12 @@
     <ClCompile Include="..\..\..\..\src\core\tcp.c" />
     <ClCompile Include="..\..\..\..\src\core\tcp_in.c" />
     <ClCompile Include="..\..\..\..\src\core\tcp_out.c" />
+    <ClCompile Include="..\..\..\..\src\core\tcp_cc.c" />
+    <ClCompile Include="..\..\..\..\src\core\tcp_rate.c" />
+    <ClCompile Include="..\..\..\..\src\core\tcp_pacing.c" />
+    <ClCompile Include="..\..\..\..\src\core\tcp_bbr.c" />
+    <ClCompile Include="..\..\..\..\src\core\tcp_bbr3.c" />
+    <ClCompile Include="..\..\..\..\src\core\tcp_rack.c" />
     <ClCompile Include="..\..\..\..\src\core\udp.c" />
     <ClCompile Include="..\..\..\..\src\core\ipv4\acd.c" />
     <ClCompile Include="..\..\..\..\src\core\ipv4\autoip.c" />
@@ -901,6 +908,13 @@
     <ClInclude Include="..\..\..\..\src\include\lwip\priv\sockets_priv.h" />
     <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcpip_priv.h" />
     <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_priv.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_cc.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_rate.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_pacing.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_bbr.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_bbr3.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_rack.h" />
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_rack_timer.h" />
     <ClInclude Include="..\..\..\..\src\include\lwip\acd.h" />
     <ClInclude Include="..\..\..\..\src\include\lwip\api.h" />
     <ClInclude Include="..\..\..\..\src\include\lwip\arch.h" />

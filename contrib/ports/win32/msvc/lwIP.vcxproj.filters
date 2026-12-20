@@ -193,6 +193,9 @@
     <ClCompile Include="..\..\..\..\src\core\init.c">
       <Filter>src\core</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\instance.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\..\src\core\mem.c">
       <Filter>src\core</Filter>
     </ClCompile>
@@ -221,6 +224,24 @@
       <Filter>src\core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\..\src\core\tcp_out.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\tcp_cc.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\tcp_rate.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\tcp_pacing.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\tcp_bbr.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\tcp_bbr3.c">
+      <Filter>src\core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\..\src\core\tcp_rack.c">
       <Filter>src\core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\..\src\core\udp.c">
@@ -793,6 +814,27 @@
       <Filter>arch</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_priv.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_cc.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_rate.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_pacing.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_bbr.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_bbr3.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_rack.h">
+      <Filter>src\include\lwip\priv</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcp_rack_timer.h">
       <Filter>src\include\lwip\priv</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\..\src\include\lwip\priv\tcpip_priv.h">
