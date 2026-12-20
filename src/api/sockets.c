@@ -2964,6 +2964,55 @@ lwip_setsockopt_impl_ipv6_checksum(int s, struct lwip_sock* sock, const void* op
 }
 #endif
 
+#if LWIP_TCP && LWIP_TCP_CC && defined(TCP_CONGESTION)
+/* These are also valid on a listener, which holds only the algorithm ID.
+ * The raw API checks availability and whether payload has been sent. */
+static const struct {
+  const char *name;
+  u8_t id;
+} tcp_cc_names[] = {
+  { "classic", TCP_CC_CLASSIC },
+#if LWIP_TCP_BBR
+  { "bbr", TCP_CC_BBR },
+#endif
+#if LWIP_TCP_BBR3
+  { "bbr3", TCP_CC_BBR3 },
+#endif
+};
+
+static int
+lwip_sockopt_get_cc(const struct tcp_pcb *pcb, void *optval, socklen_t *optlen)
+{
+  unsigned i;
+  u8_t id = tcp_get_congestion_control(pcb);
+  for (i = 0; i < LWIP_ARRAYSIZE(tcp_cc_names); ++i) {
+    if (tcp_cc_names[i].id == id) {
+      size_t size = strlen(tcp_cc_names[i].name) + 1U;
+      if (*optlen < size) {
+        return EINVAL;
+      }
+      MEMCPY(optval, tcp_cc_names[i].name, size);
+      *optlen = (socklen_t)size;
+      return 0;
+    }
+  }
+  return ENOENT;
+}
+
+static int
+lwip_sockopt_set_cc(struct tcp_pcb *pcb, const char *name, socklen_t len)
+{
+  unsigned i;
+  for (i = 0; i < LWIP_ARRAYSIZE(tcp_cc_names); ++i) {
+    size_t n = strlen(tcp_cc_names[i].name);
+    if (len >= n && (len == n || name[n] == '\0') && memcmp(name, tcp_cc_names[i].name, n) == 0) {
+      return tcp_set_congestion_control(pcb, tcp_cc_names[i].id) == ERR_OK ? 0 : EBUSY;
+    }
+  }
+  return ENOENT;
+}
+#endif
+
 /** lwip_getsockopt_impl: the actual implementation of getsockopt:
  * same argument as lwip_getsockopt, either called directly or through callback
  */
@@ -3166,7 +3215,13 @@ lwip_getsockopt_impl(int s, int level, int optname, void *optval, socklen_t *opt
 #if LWIP_TCP
     /* Level: IPPROTO_TCP */
     case IPPROTO_TCP:
-      /* Special case: all IPPROTO_TCP option take an int */
+#if LWIP_TCP_CC && defined(TCP_CONGESTION)
+      if (optname == TCP_CONGESTION) {
+        LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, *optlen, char, NETCONN_TCP);
+        err = lwip_sockopt_get_cc(sock->conn->pcb.tcp, optval, optlen);
+        break;
+      }
+#endif
       LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, *optlen, int, NETCONN_TCP);
       if (sock->conn->pcb.tcp->state == LISTEN) {
         done_socket(sock);
@@ -3640,7 +3695,13 @@ lwip_setsockopt_impl(int s, int level, int optname, const void *optval, socklen_
 #if LWIP_TCP
     /* Level: IPPROTO_TCP */
     case IPPROTO_TCP:
-      /* Special case: all IPPROTO_TCP option take an int */
+#if LWIP_TCP_CC && defined(TCP_CONGESTION)
+      if (optname == TCP_CONGESTION) {
+        LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, char, NETCONN_TCP);
+        err = lwip_sockopt_set_cc(sock->conn->pcb.tcp, (const char *)optval, optlen);
+        break;
+      }
+#endif
       LWIP_SOCKOPT_CHECK_OPTLEN_CONN_PCB_TYPE(sock, optlen, int, NETCONN_TCP);
       if (sock->conn->pcb.tcp->state == LISTEN) {
         done_socket(sock);

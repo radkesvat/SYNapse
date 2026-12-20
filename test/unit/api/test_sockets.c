@@ -104,6 +104,26 @@ START_TEST(test_sockets_basics)
 }
 END_TEST
 
+#if defined(TCP_CONGESTION) && (LWIP_TCP_BBR || LWIP_TCP_BBR3)
+#if LWIP_TCP_BBR3
+#define TEST_CC "bbr3"
+#else
+#define TEST_CC "bbr"
+#endif
+
+static void
+check_congestion_name(int s)
+{
+  char name[16];
+  socklen_t len = 2;
+  fail_unless(lwip_getsockopt(s, IPPROTO_TCP, TCP_CONGESTION, name, &len) == -1);
+  fail_unless(errno == EINVAL);
+  len = sizeof(name);
+  fail_unless(lwip_getsockopt(s, IPPROTO_TCP, TCP_CONGESTION, name, &len) == 0);
+  fail_unless(len == sizeof(TEST_CC) && !memcmp(name, TEST_CC, len));
+}
+#endif
+
 static void test_sockets_allfunctions_basic_domain(int domain)
 {
   int s, s2, s3, ret;
@@ -116,6 +136,12 @@ static void test_sockets_allfunctions_basic_domain(int domain)
 
   ret = lwip_listen(s, 0);
   fail_unless(ret == 0);
+#ifdef TEST_CC
+  fail_unless(lwip_setsockopt(s, IPPROTO_TCP, TCP_CONGESTION, TEST_CC, sizeof(TEST_CC) - 1) == 0);
+  fail_unless(lwip_setsockopt(s, IPPROTO_TCP, TCP_CONGESTION, "bbrX", 4) == -1);
+  fail_unless(errno == ENOENT);
+  check_congestion_name(s);
+#endif
 
   addrlen = sizeof(addr);
   ret = lwip_getsockname(s, (struct sockaddr*)&addr, &addrlen);
@@ -147,6 +173,9 @@ static void test_sockets_allfunctions_basic_domain(int domain)
 
   s3 = lwip_accept(s, (struct sockaddr*)&addr2, &addr2len);
   fail_unless(s3 >= 0);
+#ifdef TEST_CC
+  check_congestion_name(s3);
+#endif
 
   ret = lwip_connect(s2, (struct sockaddr*)&addr, addrlen);
   fail_unless(ret == -1);
@@ -155,6 +184,11 @@ static void test_sockets_allfunctions_basic_domain(int domain)
   /* write from server to client */
   ret = lwip_write(s3, "test", 4);
   fail_unless(ret == 4);
+#ifdef TEST_CC
+  fail_unless(lwip_setsockopt(s3, IPPROTO_TCP, TCP_CONGESTION, "classic", sizeof("classic")) == -1);
+  fail_unless(errno == EBUSY);
+  check_congestion_name(s3);
+#endif
 
   ret = lwip_shutdown(s3, SHUT_WR);
   fail_unless(ret == 0);
