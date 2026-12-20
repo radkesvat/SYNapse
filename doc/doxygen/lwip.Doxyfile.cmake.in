@@ -2093,6 +2093,11 @@ PREDEFINED             = __DOXYGEN__=1 \
                          LWIP_UDP=1 \
                          LWIP_IGMP=1 \
                          LWIP_TCP=1 \
+                         LWIP_TCP_CC=1 \
+                         LWIP_TCP_BBR=1 \
+                         LWIP_TCP_BBR3=1 \
+                         LWIP_TCP_PACING=1 \
+                         LWIP_TIMERS=1 \
                          LWIP_TCP_ACK_BATCH=1 \
                          LWIP_ALTCP=1 \
                          LWIP_ALTCP_TLS=1 \

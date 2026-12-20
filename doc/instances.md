@@ -18,7 +18,7 @@ For private stacks driven by a main loop, start with these settings in `lwipopts
 
 Use `SYS_LIGHTWEIGHT_PROT=0` only if each stack, its buffers and its allocator are accessed solely by its owner. Keep the port's usual protection if it also handles shared resources. Set `MEM_ALIGNMENT` for the CPU, including pointer alignment. Multi-instance builds use pointer size as the default on compilers that report it.
 
-Build the library and every caller with the same options. The [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) source lists include `src/core/instance.c` and `src/core/tcp_rack.c`. Include both if you maintain your own list. Include [lwip/instance.h](../src/include/lwip/instance.h) in the driver.
+Build the library and every caller with the same options. The [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) source lists include `src/core/instance.c` and `src/core/tcp_rack.c`. Include both if you maintain your own list. For BBR builds, also include the [controller, sampling and pacing sources](bbr.md#build-options). Include [lwip/instance.h](../src/include/lwip/instance.h) in the driver.
 
 The threaded Netconn and socket APIs continue to use a single stack. Multiple instances require raw callbacks, owner-driven loopback, and the built-in timer implementation or `LWIP_TIMERS=0`. Keep `LWIP_NETIF_API`, `LWIP_TIMERS_CUSTOM` and `LWIP_NETIF_LOOPBACK_MULTITHREADING` disabled.
 
@@ -51,6 +51,8 @@ Read `lwip_instance_next_timeout(stack)` after input and other stack work. A res
 At the deadline call `lwip_instance_poll(stack, budget)` with a positive budget. Each due timer callback or loopback packet spends one unit. The stack alternates which source gets first choice, so even a budget of one allows both to progress. A callback can queue more work. Recheck the deadline and let the event loop run other ready owners before the next turn.
 
 Input and polling reject recursive dispatch with `ERR_INPROGRESS`. Polling also refuses to run during an ACK batch. Use these entry points for packet and timer dispatch. Direct calls into the lower-level IP or timer functions bypass the event-loop contract.
+
+With [TCP pacing](bbr.md#driving-the-pacer), use `lwip_instance_next_timeout_us()` for microsecond deadlines. Each paced output attempt spends one poll budget unit. The millisecond API includes these deadlines and rounds positive delays up.
 
 Reserve space for internal timers as well as application timers in `MEMP_NUM_SYS_TIMEOUT`. Each stack has its own timer capacity, including with shared memory. `sys_timeout_try()` returns `ERR_MEM` without registering a callback when that capacity is exhausted. Cancel with `sys_untimeout()` before releasing callback arguments. If you disable built-in timers, drive the protocol timers yourself.
 
@@ -88,7 +90,7 @@ A retransmission timeout clears the old SACK marks and requeues the outstanding 
 
 With sender SACK active, new writes and FIN stay separate from a requeued tail beyond a gap. This preserves the original segment boundary even if the SACK arrives after the write. A further timeout clears the marks on both queues and sets the recovery boundary to the end of the entire transmitted range.
 
-RACK checks whether newer transmissions have arrived while older ones are still missing. It waits for the reordering allowance before declaring a loss. Retries stay on the unacknowledged queue. Only successful output consumes PRR credit and updates send history. With `LWIP_TCP_TIMESTAMPS=1`, negotiated timestamp echoes can identify a spurious first retry and restore the previous congestion window. Loss detection also works without wire timestamps. During recovery, SYNapse automatically excludes the connection from ACK batching.
+RACK checks whether newer transmissions have arrived while older ones are still missing. It waits for the reordering allowance before declaring a loss. RACK retries stay on the unacknowledged queue. Classic TCP uses PRR credit during RACK recovery. [BBR senders](bbr.md) use the selected controller’s congestion window and pacer during recovery. Only successful output consumes send credit and updates send history. With `LWIP_TCP_TIMESTAMPS=1`, negotiated timestamp echoes can identify a spurious first retry and restore the previous congestion window. Loss detection also works without wire timestamps. During recovery, SYNapse automatically excludes the connection from ACK batching.
 
 ### Scheduling recovery
 

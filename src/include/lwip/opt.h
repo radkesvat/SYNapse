@@ -2951,6 +2951,7 @@ void lwip_instance_assert_current(void);
  * LWIP_HOOK_TCP_NOW_US(): Return a monotonic u64_t timestamp in microseconds
  * for TCP delivery samples and pacing. Supply a fresh value within a burst.
  * The port must also implement the existing millisecond sys_now() clock.
+ * See doc/bbr.md for wakeup APIs and millisecond fallback behavior.
  */
 #ifdef __DOXYGEN__
 #define LWIP_HOOK_TCP_NOW_US()
