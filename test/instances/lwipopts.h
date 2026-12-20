@@ -1,0 +1,29 @@
+#ifndef SYNAPSE_TEST_LWIPOPTS_H
+#define SYNAPSE_TEST_LWIPOPTS_H
+
+#define NO_SYS 1
+#define LWIP_NETCONN 0
+#define LWIP_SOCKET 0
+#define LWIP_IPV4 1
+#define LWIP_IPV6 1
+#define LWIP_RAW 1
+#define LWIP_NETIF_LOOPBACK 1
+#define MEMP_NUM_SYS_TIMEOUT 64
+#define MEMP_NUM_UDP_PCB 24
+
+#define TCP_MSS 1460
+#define TCP_SND_BUF (4 * TCP_MSS)
+#define TCP_WND 262144
+#define LWIP_WND_SCALE 1
+#define TCP_RCV_SCALE 7
+#define TCP_QUEUE_OOSEQ 1
+#define LWIP_TCP_SACK_OUT 1
+#define MEMP_NUM_TCP_SEG 64
+#define PBUF_POOL_SIZE 192
+#define MEM_ALIGNMENT 8
+#define MEM_SIZE 65536
+
+#define SYS_LIGHTWEIGHT_PROT 0
+#define MEM_STATS 1
+
+#endif

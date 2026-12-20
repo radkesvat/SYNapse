@@ -285,6 +285,15 @@ struct tcp_pcb {
   tcpwnd_size_t rcv_ann_wnd; /* receiver window to announce */
   u32_t rcv_ann_right_edge; /* announced right edge of window */
 
+#if LWIP_TCP_ACK_BATCH
+  /* ACK intent is linked at most once and detached before output or free. */
+  struct tcp_pcb *ack_next;
+  struct tcp_pcb **ack_previous;
+  /* Quantized right edge actually accepted by local output, including SYN. */
+  u32_t rcv_advertised_edge;
+  u8_t rcv_advertised_valid;
+#endif
+
 #if LWIP_TCP_SACK_OUT
   /* SACK ranges to include in ACK packets (entry is invalid if left==right) */
   struct tcp_sack_range rcv_sacks[LWIP_TCP_MAX_SACK_NUM];
@@ -455,6 +464,11 @@ void             tcp_backlog_accepted(struct tcp_pcb* pcb);
 #define          tcp_accepted(pcb) do { LWIP_UNUSED_ARG(pcb); } while(0) /* compatibility define, not needed any more */
 
 void             tcp_recved  (struct tcp_pcb *pcb, u16_t len);
+void tcp_recved32(struct tcp_pcb *pcb, u32_t len);
+#if LWIP_TCP_ACK_BATCH
+err_t tcp_ack_batch_begin(void);
+err_t tcp_ack_batch_end(void);
+#endif
 err_t            tcp_bind    (struct tcp_pcb *pcb, const ip_addr_t *ipaddr,
                               u16_t port);
 void             tcp_bind_netif(struct tcp_pcb *pcb, const struct netif *netif);

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main, master]
   pull_request:
     branches: '*'
 
@@ -31,6 +31,12 @@ jobs:
       env:
         UBSAN_OPTIONS: halt_on_error=1
       run: make -C contrib/ports/unix/check check
+
+    - name: Test TCP ACK batching
+      run: |
+        cmake -S test/instances -B "${RUNNER_TEMP}/instances" -G Ninja
+        cmake --build "${RUNNER_TEMP}/instances"
+        ctest --test-dir "${RUNNER_TEMP}/instances" --output-on-failure
 
     - name: Run cmake
       run: mkdir build && cd build && cmake .. -G Ninja

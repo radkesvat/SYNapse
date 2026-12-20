@@ -82,6 +82,9 @@ PACK_STRUCT_END
 /* Compile-time sanity checks for configuration errors.
  * These can be done independently of LWIP_DEBUG, without penalty.
  */
+#if LWIP_TCP_ACK_BATCH && !LWIP_TCP
+#error "LWIP_TCP_ACK_BATCH requires LWIP_TCP"
+#endif
 #ifndef BYTE_ORDER
 #error "BYTE_ORDER is not defined, you have to define it in your cc.h"
 #endif

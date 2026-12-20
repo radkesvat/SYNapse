@@ -1282,6 +1282,15 @@
 #endif
 
 /**
+ * Allow the owner to coalesce ordinary in-order ACKs during a synchronous
+ * receive burst with tcp_ack_batch_begin() and tcp_ack_batch_end().
+ * No batch is started automatically.
+ */
+#if !defined LWIP_TCP_ACK_BATCH || defined __DOXYGEN__
+#define LWIP_TCP_ACK_BATCH 0
+#endif
+
+/**
  * TCP_TTL: Default Time-To-Live value.
  */
 #if !defined TCP_TTL || defined __DOXYGEN__
@@ -2830,6 +2839,18 @@
  * Hooks are undefined by default, define them to a function if you need them.
  * @{
  */
+
+/**
+ * LWIP_HOOK_TCP_ACK_BATCH_BLOCKED(pcb): An additional recovery algorithm
+ * may veto ACK batching and standalone window coalescing for this connection.
+ * LWIP_HOOK_TCP_WND_UPDATE_THRESHOLD(pcb): An optional threshold for credit
+ * updates while the peer has ample advertised space. Critical window updates
+ * still use TCP_WND_UPDATE_THRESHOLD.
+ */
+#ifdef __DOXYGEN__
+#define LWIP_HOOK_TCP_ACK_BATCH_BLOCKED(pcb)
+#define LWIP_HOOK_TCP_WND_UPDATE_THRESHOLD(pcb)
+#endif
 
 /**
  * LWIP_HOOK_FILENAME: Custom filename to \#include in files that provide hooks.

@@ -205,11 +205,158 @@ tcp_init(void)
 #endif /* LWIP_RAND */
 }
 
+#if LWIP_TCP_ACK_BATCH
+struct tcp_ack_state {
+  struct tcp_pcb *pending;
+  u8_t active;
+  u8_t flushing;
+};
+
+static struct tcp_ack_state tcp_ack_state_current;
+
+int
+tcp_ack_batch_active(void)
+{
+  return tcp_ack_state_current.active;
+}
+
+/**
+ * @ingroup tcp_raw
+ * Begin a bounded synchronous burst of input on the current stack. Pair
+ * with tcp_ack_batch_end() before yielding or polling timers. Keep the
+ * core locked throughout the burst in threaded builds.
+ *
+ * @return ERR_OK on success or ERR_INPROGRESS for nested or recursive use
+ */
+err_t
+tcp_ack_batch_begin(void)
+{
+  struct tcp_ack_state *batch;
+  LWIP_ASSERT_CORE_LOCKED();
+  batch = &tcp_ack_state_current;
+  if (batch->active || batch->flushing || (batch->pending != NULL) || (tcp_input_pcb != NULL)) {
+    return ERR_INPROGRESS;
+  }
+  batch->active = 1;
+  return ERR_OK;
+}
+
+/* Each connection contributes at most one entry. No ACK packet is built
+   until output needs it, so subsequent input can advance the ACK number. */
+void
+tcp_ack_batch_queue(struct tcp_pcb *pcb)
+{
+  if (pcb->ack_previous == NULL) {
+    struct tcp_ack_state *batch = &tcp_ack_state_current;
+    pcb->ack_next = batch->pending;
+    pcb->ack_previous = &batch->pending;
+    if (pcb->ack_next != NULL) {
+      pcb->ack_next->ack_previous = &pcb->ack_next;
+    }
+    batch->pending = pcb;
+  }
+}
+
+static void
+tcp_ack_batch_cancel(struct tcp_pcb *pcb)
+{
+  if (pcb->ack_previous != NULL) {
+    *pcb->ack_previous = pcb->ack_next;
+    if (pcb->ack_next != NULL) {
+      pcb->ack_next->ack_previous = pcb->ack_previous;
+    }
+    pcb->ack_previous = NULL;
+    pcb->ack_next = NULL;
+  }
+}
+
+static int
+tcp_ack_can_defer(const struct tcp_pcb *pcb)
+{
+  if ((pcb->state != ESTABLISHED) ||
+      (pcb->flags & (TF_ACK_NOW | TF_INFR | TF_RTO | TF_RXCLOSED | TF_FIN | TF_CLOSEPEND))) {
+    return 0;
+  }
+#if TCP_QUEUE_OOSEQ
+  if (pcb->ooseq != NULL) {
+    return 0;
+  }
+#endif
+#if LWIP_TCP_SACK_OUT
+  if (LWIP_TCP_SACK_VALID(pcb, 0)) {
+    return 0;
+  }
+#endif
+#ifdef LWIP_HOOK_TCP_ACK_BATCH_BLOCKED
+  if (LWIP_HOOK_TCP_ACK_BATCH_BLOCKED(pcb)) {
+    return 0;
+  }
+#endif
+  return 1;
+}
+
+int
+tcp_ack_batch_defer(struct tcp_pcb *pcb)
+{
+  if (!tcp_ack_batch_active() || !tcp_ack_can_defer(pcb) || (RCV_WND_SCALE(pcb, pcb->rcv_ann_wnd) == 0)) {
+    return 0;
+  }
+  tcp_ack_batch_queue(pcb);
+  tcp_set_flags(pcb, TF_ACK_DELAY);
+  return 1;
+}
+
+err_t
+tcp_ack_batch_flush(void)
+{
+  struct tcp_ack_state *batch = &tcp_ack_state_current;
+  if (batch->flushing || (tcp_input_pcb != NULL)) {
+    return ERR_INPROGRESS;
+  }
+  batch->active = 0;
+  batch->flushing = 1;
+  /* Always detach first and re-read the head after output. A callback can
+     retire another queued connection. An intervening ACK clears both flags. */
+  while (batch->pending != NULL) {
+    struct tcp_pcb *pcb = batch->pending;
+    tcp_ack_batch_cancel(pcb);
+    if (pcb->flags & (TF_ACK_DELAY | TF_ACK_NOW)) {
+      /* Retain delayed-ACK retry even if routing or data output fails. */
+      tcp_set_flags(pcb, TF_ACK_DELAY | TF_ACK_NOW);
+      tcp_output(pcb);
+    }
+  }
+  batch->flushing = 0;
+  return ERR_OK;
+}
+
+/**
+ * @ingroup tcp_raw
+ * Attempt all outstanding ACKs with the latest receive sequence and window.
+ * The ordinary TCP fast timer retries failed sends without another burst.
+ *
+ * @return ERR_OK when the batch has ended, ERR_VAL if none was active,
+ *         ERR_INPROGRESS if called from input or recursive dispatch
+ */
+err_t
+tcp_ack_batch_end(void)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (!tcp_ack_batch_active()) {
+    return ERR_VAL;
+  }
+  return tcp_ack_batch_flush();
+}
+#endif /* LWIP_TCP_ACK_BATCH */
+
 /** Free a tcp pcb */
 void
 tcp_free(struct tcp_pcb *pcb)
 {
   LWIP_ASSERT("tcp_free: LISTEN", pcb->state != LISTEN);
+#if LWIP_TCP_ACK_BATCH
+  tcp_ack_batch_cancel(pcb);
+#endif
 #if LWIP_TCP_PCB_NUM_EXT_ARGS
   tcp_ext_arg_invoke_callbacks_destroyed(pcb->ext_args);
 #endif
@@ -934,13 +1081,15 @@ u32_t
 tcp_update_rcv_ann_wnd(struct tcp_pcb *pcb)
 {
   u32_t new_right_edge;
+  tcpwnd_size_t available;
 
   LWIP_ASSERT("tcp_update_rcv_ann_wnd: invalid pcb", pcb != NULL);
-  new_right_edge = pcb->rcv_nxt + pcb->rcv_wnd;
+  available = pcb->rcv_wnd;
+  new_right_edge = pcb->rcv_nxt + available;
 
-  if (TCP_SEQ_GEQ(new_right_edge, pcb->rcv_ann_right_edge + LWIP_MIN((TCP_WND / 2), pcb->mss))) {
+  if (TCP_SEQ_GEQ(new_right_edge, pcb->rcv_ann_right_edge + LWIP_MIN((TCP_WND / 2), (u32_t)pcb->mss))) {
     /* we can advertise more window */
-    pcb->rcv_ann_wnd = pcb->rcv_wnd;
+    pcb->rcv_ann_wnd = available;
     return new_right_edge - pcb->rcv_ann_right_edge;
   } else {
     if (TCP_SEQ_GT(pcb->rcv_nxt, pcb->rcv_ann_right_edge)) {
@@ -971,8 +1120,26 @@ tcp_update_rcv_ann_wnd(struct tcp_pcb *pcb)
 void
 tcp_recved(struct tcp_pcb *pcb, u16_t len)
 {
+  tcp_recved32(pcb, len);
+}
+
+/**
+ * @ingroup tcp_raw
+ * Return the credit for a complete receive delivery, including more than
+ * 65535 bytes with window scaling. Evaluate the window update once.
+ *
+ * @param pcb the tcp_pcb for which data has been read
+ * @param len number of bytes processed by the application
+ */
+void
+tcp_recved32(struct tcp_pcb *pcb, u32_t len)
+{
   u32_t wnd_inflation;
-  tcpwnd_size_t rcv_wnd;
+  u32_t rcv_wnd;
+  u32_t threshold = TCP_WND_UPDATE_THRESHOLD;
+#if LWIP_TCP_ACK_BATCH
+  int window_open;
+#endif
 
   LWIP_ASSERT_CORE_LOCKED();
 
@@ -982,13 +1149,26 @@ tcp_recved(struct tcp_pcb *pcb, u16_t len)
   LWIP_ASSERT("don't call tcp_recved for listen-pcbs",
               pcb->state != LISTEN);
 
-  rcv_wnd = (tcpwnd_size_t)(pcb->rcv_wnd + len);
+#if LWIP_TCP_ACK_BATCH
+  /* Returning credit can reopen the internal window before any packet
+     advertises it. Only a successful wire advertisement counts here. */
+  window_open = pcb->rcv_advertised_valid && TCP_SEQ_GT(pcb->rcv_advertised_edge, pcb->rcv_nxt);
+#ifdef LWIP_HOOK_TCP_WND_UPDATE_THRESHOLD
+  if (window_open && !(pcb->flags & TF_ACK_DELAY) && tcp_ack_can_defer(pcb)) {
+    u32_t candidate = LWIP_HOOK_TCP_WND_UPDATE_THRESHOLD(pcb);
+    if ((pcb->rcv_advertised_edge - pcb->rcv_nxt) > candidate) {
+      threshold = candidate;
+    }
+  }
+#endif
+#endif
+  rcv_wnd = pcb->rcv_wnd + len;
   if ((rcv_wnd > TCP_WND_MAX(pcb)) || (rcv_wnd < pcb->rcv_wnd)) {
     /* window got too big or tcpwnd_size_t overflow */
     LWIP_DEBUGF(TCP_DEBUG, ("tcp_recved: window got too big or tcpwnd_size_t overflow\n"));
     pcb->rcv_wnd = TCP_WND_MAX(pcb);
   } else  {
-    pcb->rcv_wnd = rcv_wnd;
+    pcb->rcv_wnd = (tcpwnd_size_t)rcv_wnd;
   }
 
   wnd_inflation = tcp_update_rcv_ann_wnd(pcb);
@@ -997,13 +1177,19 @@ tcp_recved(struct tcp_pcb *pcb, u16_t len)
    * watermark is TCP_WND/4), then send an explicit update now.
    * Otherwise wait for a packet to be sent in the normal course of
    * events (or more window to be available later) */
-  if (wnd_inflation >= TCP_WND_UPDATE_THRESHOLD) {
-    tcp_ack_now(pcb);
-    tcp_output(pcb);
+  if (wnd_inflation >= threshold) {
+#if LWIP_TCP_ACK_BATCH
+    if (!window_open || !tcp_ack_batch_defer(pcb))
+#endif
+    {
+      tcp_ack_now(pcb);
+      tcp_output(pcb);
+    }
   }
 
-  LWIP_DEBUGF(TCP_DEBUG, ("tcp_recved: received %"U16_F" bytes, wnd %"TCPWNDSIZE_F" (%"TCPWNDSIZE_F").\n",
-                          len, pcb->rcv_wnd, (u16_t)(TCP_WND_MAX(pcb) - pcb->rcv_wnd)));
+  LWIP_DEBUGF(TCP_DEBUG,
+              ("tcp_recved: received %" U32_F " bytes, wnd %" TCPWNDSIZE_F " (%" TCPWNDSIZE_F ").\n", len,
+               pcb->rcv_wnd, (tcpwnd_size_t)(TCP_WND_MAX(pcb) - pcb->rcv_wnd)));
 }
 
 /**
@@ -2140,6 +2326,11 @@ void
 tcp_pcb_purge(struct tcp_pcb *pcb)
 {
   LWIP_ERROR("tcp_pcb_purge: invalid pcb", pcb != NULL, return);
+#if LWIP_TCP_ACK_BATCH
+  if (pcb->state != LISTEN) {
+    tcp_ack_batch_cancel(pcb);
+  }
+#endif
 
   if (pcb->state != CLOSED &&
       pcb->state != TIME_WAIT &&

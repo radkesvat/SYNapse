@@ -1395,9 +1395,11 @@ tcp_output(struct tcp_pcb *pcb)
     seg->oversize_left = 0;
 #endif /* TCP_OVERSIZE_DBGCHECK */
     pcb->unsent = seg->next;
+#if !LWIP_TCP_ACK_BATCH
     if (pcb->state != SYN_SENT) {
       tcp_clear_flags(pcb, TF_ACK_DELAY | TF_ACK_NOW);
     }
+#endif
     snd_nxt = lwip_ntohl(seg->tcphdr->seqno) + TCP_TCPLEN(seg);
     if (TCP_SEQ_LT(pcb->snd_nxt, snd_nxt)) {
       pcb->snd_nxt = snd_nxt;
@@ -1444,6 +1446,13 @@ tcp_output(struct tcp_pcb *pcb)
 
 output_done:
   tcp_clear_flags(pcb, TF_NAGLEMEMERR);
+#if LWIP_TCP_ACK_BATCH
+  /* Nagle can hold a short write behind unacknowledged data. If no segment
+     carried the required ACK, send just the ACK and leave the write queued. */
+  if ((pcb->flags & TF_ACK_NOW) && (pcb->state != SYN_SENT)) {
+    return tcp_send_empty_ack(pcb);
+  }
+#endif
   return ERR_OK;
 }
 
@@ -1472,6 +1481,45 @@ tcp_output_segment_busy(const struct tcp_seg *seg)
   return 0;
 }
 
+#if LWIP_TCP_ACK_BATCH
+struct tcp_advertisement {
+  u32_t edge;
+  u8_t valid;
+};
+
+/* IP output can prepend headers or consume the packet. Snapshot the actual
+   16-bit window before calling it, then publish only on local acceptance.
+   The rounded wire edge may differ from rcv_ann_right_edge. */
+static void
+tcp_capture_advertisement(const struct tcp_pcb *pcb, const struct tcp_hdr *header,
+                          struct tcp_advertisement *advertised)
+{
+  u32_t window;
+  if ((pcb == NULL) || ((TCPH_FLAGS(header) & (TCP_ACK | TCP_RST)) != TCP_ACK)) {
+    return;
+  }
+  window = lwip_ntohs(header->wnd);
+#if LWIP_WND_SCALE
+  if (((TCPH_FLAGS(header) & TCP_SYN) == 0) && ((pcb->flags & TF_WND_SCALE) != 0)) {
+    window <<= pcb->rcv_scale;
+  }
+#endif
+  advertised->edge = lwip_ntohl(header->ackno) + window;
+  advertised->valid = 1;
+}
+
+static void
+tcp_commit_advertisement(struct tcp_pcb *pcb, const struct tcp_advertisement *advertised, err_t err)
+{
+  if (advertised->valid && (err == ERR_OK)) {
+    pcb->rcv_advertised_edge = advertised->edge;
+    pcb->rcv_advertised_valid = 1;
+    /* A piggybacked or immediate ACK satisfies any pending batch entry. */
+    tcp_clear_flags(pcb, TF_ACK_DELAY | TF_ACK_NOW);
+  }
+}
+#endif /* LWIP_TCP_ACK_BATCH */
+
 /**
  * Called by tcp_output() to actually send a TCP segment over IP.
  *
@@ -1485,6 +1533,9 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
   err_t err;
   u16_t len;
   u32_t *opts;
+#if LWIP_TCP_ACK_BATCH
+  struct tcp_advertisement advertised = { 0 };
+#endif
 #if TCP_CHECKSUM_ON_COPY
   int seg_chksum_was_swapped = 0;
 #endif
@@ -1631,10 +1682,16 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 #endif /* CHECKSUM_GEN_TCP */
   TCP_STATS_INC(tcp.xmit);
 
+#if LWIP_TCP_ACK_BATCH
+  tcp_capture_advertisement(pcb, seg->tcphdr, &advertised);
+#endif
   NETIF_SET_HINTS(netif, &(pcb->netif_hints));
   err = ip_output_if(seg->p, &pcb->local_ip, &pcb->remote_ip, pcb->ttl,
                      pcb->tos, IP_PROTO_TCP, netif);
   NETIF_RESET_HINTS(netif);
+#if LWIP_TCP_ACK_BATCH
+  tcp_commit_advertisement(pcb, &advertised, err);
+#endif
 
 #if TCP_CHECKSUM_ON_COPY
   if (seg_chksum_was_swapped) {
@@ -1995,6 +2052,9 @@ tcp_output_control_segment_netif(const struct tcp_pcb *pcb, struct pbuf *p,
 {
   err_t err;
   u8_t ttl, tos;
+#if LWIP_TCP_ACK_BATCH
+  struct tcp_advertisement advertised = { 0 };
+#endif
 
   LWIP_ASSERT("tcp_output_control_segment_netif: no netif given", netif != NULL);
 
@@ -2014,9 +2074,17 @@ tcp_output_control_segment_netif(const struct tcp_pcb *pcb, struct pbuf *p,
     ttl = TCP_TTL;
     tos = 0;
   }
+#if LWIP_TCP_ACK_BATCH
+  tcp_capture_advertisement(pcb, (const struct tcp_hdr *)p->payload, &advertised);
+#endif
   TCP_STATS_INC(tcp.xmit);
   err = ip_output_if(p, src, dst, ttl, tos, IP_PROTO_TCP, netif);
   NETIF_RESET_HINTS(netif);
+#if LWIP_TCP_ACK_BATCH
+  /* RST callers may supply a const or absent PCB. Only ordinary ACK
+     emitters supply a valid advertisement and all own a mutable PCB. */
+  tcp_commit_advertisement(LWIP_CONST_CAST(struct tcp_pcb *, pcb), &advertised, err);
+#endif
 
   pbuf_free(p);
   return err;

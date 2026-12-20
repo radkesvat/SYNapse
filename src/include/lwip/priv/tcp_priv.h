@@ -442,6 +442,14 @@ void tcp_segs_free(struct tcp_seg *seg);
 void tcp_seg_free(struct tcp_seg *seg);
 struct tcp_seg *tcp_seg_copy(struct tcp_seg *seg);
 
+#if LWIP_TCP_ACK_BATCH
+int tcp_ack_batch_active(void);
+int tcp_ack_batch_defer(struct tcp_pcb *pcb);
+/* Collect mandatory updates before output callbacks can retire a PCB. */
+void tcp_ack_batch_queue(struct tcp_pcb *pcb);
+err_t tcp_ack_batch_flush(void);
+#endif
+
 #define tcp_ack(pcb)                               \
   do {                                             \
     if((pcb)->flags & TF_ACK_DELAY) {              \

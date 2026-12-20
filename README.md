@@ -8,6 +8,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#firmware-integration">Firmware integration</a> ·
+  <a href="#ack-batching">ACK batching</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#contributing">Contributing</a>
 </p>
@@ -22,7 +23,7 @@ Build for IPv4, IPv6, or both. Enable just the services your device needs, from 
 
 | TCP scenario | What SYNapse does |
 | --- | --- |
-| A burst of in-order data arrives | **ACK coalescing** lets one cumulative ACK cover multiple segments. If there's outgoing data ready, it can carry the ACK. |
+| A burst of in-order data arrives | An [explicit ACK batch](#ack-batching) lets one cumulative ACK cover several segments. Outgoing data can carry the ACK. |
 | A fast retransmit fails | At the next retransmission timeout, TCP [retries the missing segment first](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L833-L882). |
 | The peer advertises a smaller window | TCP can [split queued data](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2196-L2241) without losing bytes or sending `FIN` too early. |
 | TCP timestamps leave little room for data | [`tcp_write()` accounts for option padding](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2250-L2313) when sizing the payload. |
@@ -58,6 +59,10 @@ Already using lwIP? Point `LWIP_DIR` at this checkout and start with your existi
 
 For CMake projects, [BUILDING](BUILDING) shows how to link `lwipcore` and set your include paths. The [configuration reference](src/include/lwip/opt.h) lists the defaults you can override.
 
+## ACK batching
+
+Enable `LWIP_TCP_ACK_BATCH=1` in `lwipopts.h` and rebuild the stack and its callers together. Call `tcp_ack_batch_begin()` and `tcp_ack_batch_end()` around one bounded receive burst. See the [integration guide](doc/instances.md).
+
 ## Performance
 
 To measure receive throughput, set `LWIP_LWIPERF_APP` to `1` in the example's `lwipcfg.h` and rebuild. With the [lwiperf server](contrib/examples/lwiperf/lwiperf_example.c) running, use **iperf 2** on a second machine. Replace `192.0.2.10` with the target's IP address.
@@ -66,7 +71,7 @@ To measure receive throughput, set `LWIP_LWIPERF_APP` to `1` in the example's `l
 iperf -c 192.0.2.10 -p 5001 -t 30 -i 5
 ```
 
-For a fair comparison with upstream lwIP, keep the board, driver, compiler flags, TCP window, and buffer sizes the same. To see the effect of ACK coalescing, count ACK-only packets per MiB received alongside throughput and CPU usage.
+For a fair comparison with upstream lwIP, keep the board, driver, compiler flags, TCP window, and buffer sizes the same. To measure ACK batching, bracket receive bursts in the driver and compare against the same workload without the calls. Count ACK-only packets per MiB received alongside throughput and CPU usage.
 
 ## Contributing
 

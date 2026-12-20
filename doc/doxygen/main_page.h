@@ -90,8 +90,14 @@
  */
 
 /**
- * @mainpage Overview
- * @verbinclude "README"
+ * @mainpage SYNapse
+ * SYNapse is a lightweight TCP/IP stack based on lwIP. See the
+ * [project README](https://github.com/radkesvat/SYNapse#readme) for
+ * build instructions and the example programs.
+ *
+ * Choose @ref lwip_nosys for a caller-driven stack or @ref lwip_os for
+ * a TCP/IP thread. To coalesce ACKs over a bounded
+ * receive burst, see tcp_ack_batch_begin() and tcp_ack_batch_end().
  */
 
 /**

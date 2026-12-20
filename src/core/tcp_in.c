@@ -1182,6 +1182,17 @@ tcp_receive(struct tcp_pcb *pcb)
 {
   s16_t m;
   u32_t right_wnd_edge;
+#if LWIP_TCP_ACK_BATCH
+  /* Save the original sequence and gap state before trimming a duplicate
+     prefix or dequeuing segments makes recovery look like ordinary input. */
+  int batch_eligible = (pcb->state == ESTABLISHED) && (seqno == pcb->rcv_nxt) &&
+                       (inseg.len != 0) && ((flags & ~(TCP_ACK | TCP_PSH)) == 0);
+#if TCP_QUEUE_OOSEQ
+  const u32_t rcv_nxt_before = pcb->rcv_nxt;
+  const int gap_pending = (pcb->ooseq != NULL) && (inseg.len != 0);
+  batch_eligible = batch_eligible && !gap_pending;
+#endif
+#endif
 
   LWIP_ASSERT("tcp_receive: invalid pcb", pcb != NULL);
   LWIP_ASSERT("tcp_receive: wrong state", pcb->state >= ESTABLISHED);
@@ -1663,7 +1674,17 @@ tcp_receive(struct tcp_pcb *pcb)
 
 
         /* Acknowledge the segment(s). */
-        tcp_ack(pcb);
+#if LWIP_TCP_ACK_BATCH
+#if TCP_QUEUE_OOSEQ
+        if (gap_pending && TCP_SEQ_GT(pcb->rcv_nxt, rcv_nxt_before)) {
+          tcp_ack_now(pcb);
+        } else
+#endif
+            if (!batch_eligible || !tcp_ack_batch_defer(pcb))
+#endif
+        {
+          tcp_ack(pcb);
+        }
 
 #if LWIP_TCP_SACK_OUT
         if (LWIP_TCP_SACK_VALID(pcb, 0)) {

@@ -1,0 +1,19 @@
+#ifndef SYNAPSE_TEST_INSTANCES_H
+#define SYNAPSE_TEST_INSTANCES_H
+
+#include <stdio.h>
+#include <stdlib.h>
+
+/* Keep both the operation and its check in optimized builds. */
+#define CHECK(expr)                                                                                          \
+  do {                                                                                                       \
+    if (!(expr)) {                                                                                           \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr);                                             \
+      abort();                                                                                               \
+    }                                                                                                        \
+  } while (0)
+
+void test_ack(void);
+void test_advance(unsigned ms);
+
+#endif
