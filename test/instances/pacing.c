@@ -125,6 +125,47 @@ late_wakeup(void)
   consume(&pcb, 1448);
 }
 
+#if LWIP_TCP_CC && !defined(TEST_CLOCK_US)
+static void
+fractional_tick(void)
+{
+  static const unsigned packets[] = { 3, 2, 3, 2, 3 };
+  struct tcp_pcb pcb;
+  u32_t payload;
+  unsigned i, j;
+  init_pcb(&pcb);
+  pcb.mss = 1460;
+#if LWIP_TCP_TIMESTAMPS
+  tcp_set_flags(&pcb, TF_TIMESTAMP);
+#endif
+  payload = (u32_t)tcp_mss(&pcb);
+  /* Explicit burst limits stay exact. Only controller quanta adapt. */
+  tcp_pacing_set_rate(&pcb, 2500U * payload, 2U * payload);
+  CHECK(pcb.pacing.quantum == 2U * payload);
+  /* Even one byte per second above two payloads per tick needs room
+   * for an occasional third packet. An exact multiple needs no extra. */
+  tcp_pacing_set_cc_rate(&pcb, 2000U * payload, 2U * pcb.mss, 65536U);
+  CHECK(pcb.pacing.quantum == 2U * pcb.mss);
+  tcp_pacing_set_cc_rate(&pcb, 2000U * payload + 1U, 2U * pcb.mss, 65536U);
+  CHECK(pcb.pacing.quantum == 3U * payload);
+
+  /* Spend the initial burst. A probe at 2.5 packets/ms must then
+   * alternate between two and three packets on consecutive ticks. */
+  tcp_pacing_set_cc_rate(&pcb, 2500U * payload, 2U * pcb.mss, 65536U);
+  for (i = 0; i < LWIP_ARRAYSIZE(packets); ++i) {
+    if (i) {
+      test_advance(1);
+    }
+    for (j = 0; j < packets[i]; ++j) {
+      consume(&pcb, payload);
+    }
+    CHECK(!tcp_pacing_allow(&pcb, payload) && tcp_pacing_sleeptime_us() == 1000);
+  }
+  CHECK(!pcb.pacing.credit);
+  tcp_pacing_cancel(&pcb);
+}
+#endif
+
 static void
 arm(struct tcp_pcb *pcb, u32_t delay)
 {
@@ -400,6 +441,9 @@ test_pacing(void)
   credit();
   send_opportunity();
   late_wakeup();
+#if LWIP_TCP_CC && !defined(TEST_CLOCK_US)
+  fractional_tick();
+#endif
 #if LWIP_MULTI_INSTANCE
   isolation();
 #endif

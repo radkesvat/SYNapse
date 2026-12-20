@@ -81,6 +81,8 @@ uint64_t monotonic_us(void);
 #define LWIP_HOOK_TCP_NOW_US() monotonic_us()
 ```
 
+With the default millisecond clock, both controllers round one tick's pacing allowance up to whole payload segments within their burst limits. The calculation uses `tcp_mss(pcb)`, including the space taken by negotiated timestamps. The sender still earns credit at the requested byte rate. For example, at 2.5 full segments per millisecond, a busy sender can alternate between two and three segments per tick after the initial burst.
+
 A microsecond clock helps only if the event loop can wake promptly. At 100 Mbit/s, one 1,460-byte payload represents about 117 microseconds. A millisecond-only port may release several segments at a time or fall below the requested rate. Check the actual departure spacing after any driver buffering or offload.
 
 | Port | Next delay | Service |

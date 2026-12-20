@@ -56,11 +56,13 @@ bbr_pacing_rate(u64_t bw, u32_t gain)
 static void
 bbr_pace(struct tcp_pcb *pcb, u64_t rate)
 {
-  /* Allow about a millisecond of data, rounded to full segments. */
+  /* The model rounds down to whole MSS units. The pacer accounts for
+   * clock granularity within the same segment and byte limits. */
   u32_t bytes = (u32_t)LWIP_MIN(rate / 1024U, 65535U);
   u32_t segments = LWIP_MAX(bytes / pcb->mss, rate < 150000U ? 1U : 2U);
-  segments = LWIP_MIN(segments, LWIP_MIN(127U, 65535U / pcb->mss));
-  tcp_pacing_set_rate(pcb, rate, segments * pcb->mss);
+  u32_t max_segments = LWIP_MIN(127U, 65535U / pcb->mss);
+  segments = LWIP_MIN(segments, max_segments);
+  tcp_pacing_set_cc_rate(pcb, rate, segments * pcb->mss, max_segments * pcb->mss);
 }
 
 static void

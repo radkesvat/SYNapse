@@ -92,7 +92,7 @@ bbr3_set_rate(struct tcp_pcb *pcb, u64_t rate)
 {
   u32_t quantum = (u32_t)LWIP_MIN(rate / 1000U, 65536U);
   quantum = LWIP_MAX(quantum, 2U * pcb->mss);
-  tcp_pacing_set_rate(pcb, LWIP_MAX(rate, 1U), quantum);
+  tcp_pacing_set_cc_rate(pcb, LWIP_MAX(rate, 1U), quantum, 65536U);
 }
 
 static void

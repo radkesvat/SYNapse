@@ -85,7 +85,12 @@ drain(struct flow *f)
   struct tcp_bbr3 *b = &f->pcb.cc.model.bbr3;
   unsigned i;
   start(f, rtt);
-  CHECK(f->pcb.pacing.rate == 2770000 && f->pcb.pacing.quantum == 2770);
+  CHECK(f->pcb.pacing.rate == 2770000);
+#ifdef TEST_CLOCK_US
+  CHECK(f->pcb.pacing.quantum == 2770);
+#else
+  CHECK(f->pcb.pacing.quantum == 3 * mss);
+#endif
   for (i = 0; i < 4; ++i) {
     f->rs.in_flight = i * 5000;
     CHECK(f->pcb.cc.mode == TCP_CC_STARTUP);

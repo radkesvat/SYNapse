@@ -65,6 +65,12 @@ rate_filter_and_startup(void)
   start(&f, 0);
   CHECK(f.pcb.cc.mode == TCP_CC_STARTUP && f.pcb.cc.bw == 0);
   CHECK(f.pcb.pacing.rate == (u64_t)10000000 * 739 * 99 / 25600);
+  /* The model allows 27 MSS. A millisecond tick earns 28.58 MSS. */
+#ifdef TEST_CLOCK_US
+  CHECK(f.pcb.pacing.quantum == 27000);
+#else
+  CHECK(f.pcb.pacing.quantum == 29000);
+#endif
   ack(&f, 100000, 1);
   CHECK(bbr->round == 1 && f.pcb.cc.min_rtt_us == 100000);
   CHECK(f.pcb.pacing.rate == (u64_t)100000 * 739 * 99 / 25600);

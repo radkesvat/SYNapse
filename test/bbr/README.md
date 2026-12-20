@@ -35,12 +35,17 @@ python3 test/bbr/interop.py build/bbr/bbr_sender --linux --drop 31
 # Keep each sender busy beyond the ten-second minimum RTT window.
 python3 test/bbr/interop.py build/bbr/bbr_sender --mib 3 --mbps 2
 
+# Check how the millisecond pacer responds to a faster link.
+python3 test/bbr/interop.py build/bbr-minimal/bbr_sender --mib 8 --mbps 15 --step-mbps 100
+
 # Halve forward capacity midstream with 0.5% random loss and a 16-packet FIFO.
 python3 test/bbr/interop.py build/bbr/bbr_sender --linux --mbps 10 --step-mbps 5 \
     --loss-percent 0.5 --seed 13 --queue-packets 16
 ```
 
 All impairments are optional. The forward rate changes when the first data packet starting in the second half of the byte stream arrives at the bridge. Packets already queued keep their scheduled times. The reverse rate stays at `--mbps`. With a rate change, `first_Mbps` and `second_Mbps` split receiver goodput at the first read reaching halfway. Both include transient effects.
+
+In the 15 to 100 Mbit/s example, rounding the millisecond burst allowance up to whole payloads raised median second-half goodput from 21.48 to 63.69 Mbit/s for BBRv1 and from 21.23 to 60.83 Mbit/s for BBRv3. These are three runs per configuration on one Linux host with `BBR_TEST_MINIMAL=ON`. The [pacing tests](../instances/pacing.c) check the packet counts and byte credit independently of host timing.
 
 `--queue-packets` counts waiting packets and the packet in service, excluding propagation. A full queue rejects arrivals before serialization (`queue_drops`). Random and fixed losses consume capacity (`loss_drops`). The seed resets for each sender, with one draw per forward data packet including retransmissions. Identical seeds reproduce the draws, while scheduling and segmentation can change the affected bytes, queue occupancy and total drops.
 

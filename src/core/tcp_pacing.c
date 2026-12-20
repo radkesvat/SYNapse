@@ -266,6 +266,26 @@ tcp_pacing_set_rate(struct tcp_pcb *pcb, u64_t bytes_per_sec, u32_t quantum_byte
   }
 }
 
+#if LWIP_TCP_CC
+/* On a millisecond clock a fractional packet per tick needs room for
+ * one more full payload on some ticks. Keep the controller's burst cap
+ * and let the existing byte credit determine when it can be spent. */
+void
+tcp_pacing_set_cc_rate(struct tcp_pcb *pcb, u64_t rate, u32_t quantum, u32_t max_quantum)
+{
+#ifndef LWIP_HOOK_TCP_NOW_US
+  /* Match tcp_write's one-byte minimum when options consume the MSS. */
+  u32_t payload = (u32_t)LWIP_MAX(tcp_mss(pcb), 1);
+  u32_t bytes = (u32_t)((LWIP_MIN(rate, (u64_t)max_quantum * 1000U) + 999U) / 1000U);
+  u32_t rounded = ((bytes + payload - 1U) / payload) * payload;
+  quantum = LWIP_MAX(quantum, LWIP_MIN(rounded, max_quantum));
+#else
+  LWIP_UNUSED_ARG(max_quantum);
+#endif
+  tcp_pacing_set_rate(pcb, rate, quantum);
+}
+#endif
+
 int
 tcp_pacing_allow(struct tcp_pcb *pcb, u32_t bytes)
 {

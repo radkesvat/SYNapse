@@ -31,6 +31,9 @@ struct tcp_pacing {
 
 u64_t tcp_now_us(void);
 void tcp_pacing_set_rate(struct tcp_pcb *pcb, u64_t bytes_per_sec, u32_t quantum_bytes);
+#if LWIP_TCP_CC
+void tcp_pacing_set_cc_rate(struct tcp_pcb *pcb, u64_t rate, u32_t quantum, u32_t max_quantum);
+#endif
 int tcp_pacing_missed_send(const struct tcp_pcb *pcb, u64_t now, u32_t bytes);
 void tcp_pacing_update_credit(struct tcp_pcb *pcb, u64_t now);
 
