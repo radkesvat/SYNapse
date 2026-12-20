@@ -22,6 +22,10 @@ tcp_cc_lookup(u8_t id)
   case TCP_CC_BBR:
     return &tcp_bbr_ops;
 #endif
+#if LWIP_TCP_BBR3
+  case TCP_CC_BBR3:
+    return &tcp_bbr3_ops;
+#endif
   default:
     return NULL;
   }

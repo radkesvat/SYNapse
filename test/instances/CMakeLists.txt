@@ -67,25 +67,37 @@ add_sender_test(rack_no_ts  1 0 0 1 LWIP_TCP_SACK_OUT=0 LWIP_TCP_TIMESTAMPS=0 LW
 add_sender_test(rack_ack    1 1 1 1 LWIP_TCP_TIMESTAMPS=1)
 add_sender_test(rack_manual 0 0 1 1 LWIP_TIMERS=0 LWIP_NOASSERT=1)
 
-# Exercise TCP pacing with and without a congestion controller.
-function(add_cc_test name multi shared ack bbr)
+# Exercise pacing without a controller, each controller in isolation, and
+# the per-connection choice with both compiled in. A port can supply its
+# own microsecond clock or rely on the wrapping sys_now() clock.
+function(add_cc_test name multi shared ack bbr bbr3)
     add_raw_test(${name} main.c ${multi} ${shared} ${ack})
     target_sources(${name} PRIVATE pacing.c)
     target_compile_definitions(${name} PRIVATE TEST_TCP_CC=1 LWIP_TCP_PACING=1
-        LWIP_TCP_BBR=${bbr} ${ARGN})
+        LWIP_TCP_BBR=${bbr} LWIP_TCP_BBR3=${bbr3} ${ARGN})
+    if(bbr OR bbr3)
+        target_sources(${name} PRIVATE rate.c congestion.c)
+    endif()
     if(bbr)
-        target_sources(${name} PRIVATE rate.c congestion.c bbr.c)
+        target_sources(${name} PRIVATE bbr.c)
+    endif()
+    if(bbr3)
+        target_sources(${name} PRIVATE bbr3.c)
     endif()
     if(shared)
         target_link_libraries(${name} PRIVATE Threads::Threads)
     endif()
 endfunction()
 
-add_cc_test(pacing        0 0 0 0)
-add_cc_test(pacing_manual 0 0 0 0 LWIP_TIMERS=0)
-add_cc_test(pacing_instance_manual 1 0 0 0 TEST_CLOCK_US=1 LWIP_TIMERS=0)
-add_cc_test(bbr           0 0 0 1 TCP_DEFAULT_CC=TCP_CC_BBR LWIP_WND_SCALE=0)
-add_cc_test(bbr_manual    0 0 0 1 LWIP_TIMERS=0 LWIP_TCP_SACK_IN=1 LWIP_TCP_RACK=1)
+add_cc_test(pacing        0 0 0 0 0)
+add_cc_test(pacing_manual 0 0 0 0 0 LWIP_TIMERS=0)
+add_cc_test(pacing_instance_manual 1 0 0 0 0 TEST_CLOCK_US=1 LWIP_TIMERS=0)
+add_cc_test(bbr           0 0 0 1 0 TCP_DEFAULT_CC=TCP_CC_BBR LWIP_WND_SCALE=0)
+add_cc_test(bbr3          1 0 0 0 1 TCP_DEFAULT_CC=TCP_CC_BBR3 TEST_CLOCK_US=1
+    LWIP_TCP_SACK_IN=1 LWIP_TCP_SACK_OUT=0)
+add_cc_test(bbr_both      1 1 1 1 1 TEST_CLOCK_US=1 LWIP_TCP_SACK_IN=1
+    LWIP_TCP_RACK=1 LWIP_TCP_TIMESTAMPS=1)
+add_cc_test(bbr_manual    0 0 0 1 1 LWIP_TIMERS=0 LWIP_TCP_SACK_IN=1 LWIP_TCP_RACK=1)
 
 add_stack_test(single_netif  1 0 1)
 target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)

@@ -26,6 +26,7 @@ void test_advance(unsigned ms);
 void test_advance_us(unsigned us);
 void test_pacing(void);
 void test_bbr(void);
+void test_bbr3(void);
 void test_rate(void);
 void test_congestion(void);
 

@@ -16,6 +16,9 @@
 #if LWIP_TCP_BBR
 #include "lwip/priv/tcp_bbr.h"
 #endif
+#if LWIP_TCP_BBR3
+#include "lwip/priv/tcp_bbr3.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +41,9 @@ struct tcp_cc_ops {
 
 #if LWIP_TCP_BBR
 extern const struct tcp_cc_ops tcp_bbr_ops;
+#endif
+#if LWIP_TCP_BBR3
+extern const struct tcp_cc_ops tcp_bbr3_ops;
 #endif
 
 struct tcp_cc {
@@ -65,9 +71,14 @@ struct tcp_cc {
   u8_t cwnd_limited;
   u8_t syn_sends;
   u8_t data_sent;
-#if LWIP_TCP_BBR
+#if LWIP_TCP_BBR || LWIP_TCP_BBR3
   union {
+#if LWIP_TCP_BBR
     struct tcp_bbr bbr;
+#endif
+#if LWIP_TCP_BBR3
+    struct tcp_bbr3 bbr3;
+#endif
   } model;
 #endif
 };

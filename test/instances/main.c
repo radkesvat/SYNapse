@@ -107,6 +107,9 @@ main(void)
 #if LWIP_TCP_BBR
   test_bbr();
 #endif
+#if LWIP_TCP_BBR3
+  test_bbr3();
+#endif
 #if LWIP_TCP_CC
   test_rate();
   test_congestion();

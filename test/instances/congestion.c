@@ -133,6 +133,9 @@ open_peer(struct connection *c, u8_t algorithm, int passive, int sack)
 #if !LWIP_TCP_BBR
   CHECK(tcp_set_congestion_control(pcb, TCP_CC_BBR) == ERR_VAL);
 #endif
+#if !LWIP_TCP_BBR3
+  CHECK(tcp_set_congestion_control(pcb, TCP_CC_BBR3) == ERR_VAL);
+#endif
   CHECK(tcp_get_congestion_control(pcb) == TCP_DEFAULT_CC);
   CHECK(tcp_set_congestion_control(pcb, algorithm) == ERR_OK);
   tcp_bind_netif(pcb, &c->netif);
@@ -386,6 +389,10 @@ fast_recovery(u8_t algorithm)
   input(&c, TCP_ACK, c.pcb->snd_nxt, 0, 0);
   CHECK(!(c.pcb->flags & TF_INFR) && !c.pcb->cc.in_recovery && !c.pcb->cc.in_flight);
   CHECK(c.pcb->cc.delivered == (algorithm == TCP_CC_CLASSIC ? 0 : 4U * c.size));
+  if (algorithm == TCP_CC_BBR3) {
+    /* With no SACK one loss during fast recovery is sufficient. */
+    CHECK(c.pcb->cc.mode != TCP_CC_STARTUP);
+  }
   stop(&c);
 }
 
@@ -439,6 +446,34 @@ ack_before_pacing_timer(u8_t algorithm)
   CHECK(c.pcb->cc.delivered == 4U * c.size && !c.pcb->cc.in_flight && !c.pcb->cc.lost);
   stop(&c);
 }
+
+#if LWIP_TCP_BBR3
+static void
+startup_after_timeout(void)
+{
+  struct connection c;
+  const u8_t byte = 1;
+  u64_t initial_rate;
+  open_peer(&c, TCP_CC_BBR3, 0, 0);
+  initial_rate = c.pcb->pacing.rate;
+  CHECK(tcp_write(c.pcb, &byte, 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  flush(&c);
+  test_advance(1000);
+  tcp_poll(c.pcb, NULL, 4);
+  c.pcb->rtime = (s16_t)(c.pcb->rto - 1);
+  tcp_slowtmr();
+  CHECK(c.sent == 2 && c.pcb->cc.lost == 1 && (c.pcb->flags & TF_RTO));
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, c.base + 1U, 0, 0);
+  /* A single timeout must not lock in the one-byte repair's rate as the
+   * available bandwidth. Fast retransmit is tested separately. */
+  CHECK(c.pcb->cc.mode == TCP_CC_STARTUP && c.pcb->pacing.rate >= initial_rate);
+  queue(&c, 2);
+  flush(&c);
+  CHECK(c.sent == 4 && c.pcb->cc.in_flight == 2U * c.size);
+  stop(&c);
+}
+#endif
 
 static void
 timeout_recovery(u8_t algorithm, int spurious)
@@ -602,5 +637,9 @@ test_congestion(void)
   fast_recovery(TCP_CC_CLASSIC);
 #if LWIP_TCP_BBR
   exercise(TCP_CC_BBR);
+#endif
+#if LWIP_TCP_BBR3
+  exercise(TCP_CC_BBR3);
+  startup_after_timeout();
 #endif
 }

@@ -53,6 +53,7 @@ COREFILES=$(LWIPDIR)/core/init.c \
 	$(LWIPDIR)/core/tcp_rate.c \
 	$(LWIPDIR)/core/tcp_pacing.c \
 	$(LWIPDIR)/core/tcp_bbr.c \
+	$(LWIPDIR)/core/tcp_bbr3.c \
 	$(LWIPDIR)/core/tcp_rack.c \
 	$(LWIPDIR)/core/timeouts.c \
 	$(LWIPDIR)/core/udp.c
