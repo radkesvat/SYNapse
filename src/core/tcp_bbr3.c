@@ -309,6 +309,16 @@ bbr3_check_plateau(struct tcp_bbr3 *b, const struct tcp_rate_sample *rs)
   }
 }
 
+/* Section 5.5.1. A phase transition can start a fresh packet-timed
+ * round independently of the normal ACK-driven round counter. */
+static void
+bbr3_start_round(struct tcp_pcb *pcb)
+{
+  struct tcp_bbr3 *b = &pcb->cc.model.bbr3;
+  b->next_round_delivered = pcb->cc.delivered;
+  b->cwnd_limited_in_round = 0;
+}
+
 /* Section 5.3.3. Start the wall clock and Reno coexistence clock together.
  * The stopping flag retains the probe context until its feedback arrives. */
 static void
@@ -325,7 +335,7 @@ bbr3_down(struct tcp_pcb *pcb, u64_t now)
   b->probe_wait = 2000000U + ((random >> 1) % 1000000U);
   b->cycle_stamp = now;
   b->probe_stopping = 1;
-  b->next_round_delivered = pcb->cc.delivered;
+  bbr3_start_round(pcb);
 }
 
 static void
@@ -339,7 +349,7 @@ bbr3_refill(struct tcp_pcb *pcb)
   b->probe_up_acked = 0;
   b->prev_probe_precautionary = 0;
   b->probe_stopping = 0;
-  b->next_round_delivered = pcb->cc.delivered;
+  bbr3_start_round(pcb);
 }
 
 static void
@@ -361,7 +371,7 @@ bbr3_raise_limit(struct tcp_pcb *pcb, const struct tcp_rate_sample *rs, int roun
     return;
   }
   b->inflight_longterm = LWIP_MAX(b->inflight_longterm, rs->tx_in_flight);
-  if (pcb->cc.mode == TCP_CC_PROBE_BW && b->phase == BBR3_UP && rs->cwnd_limited &&
+  if (pcb->cc.mode == TCP_CC_PROBE_BW && b->phase == BBR3_UP && b->cwnd_limited_in_round &&
       pcb->cwnd >= b->inflight_longterm) {
     u64_t total = (u64_t)b->probe_up_acked + rs->acked;
     u64_t increments = total / b->probe_up_acked_per_inc;
@@ -378,7 +388,7 @@ bbr3_probe_bw(struct tcp_pcb *pcb, const struct tcp_rate_sample *rs, int round_s
 {
   struct tcp_bbr3 *b = &pcb->cc.model.bbr3;
   int at_limit =
-      b->inflight_longterm != BBR3_UNBOUNDED && rs->cwnd_limited && pcb->cwnd >= b->inflight_longterm;
+      b->inflight_longterm != BBR3_UNBOUNDED && b->cwnd_limited_in_round && pcb->cwnd >= b->inflight_longterm;
   if (b->probe_stopping && round_start) {
     b->probe_stopping = b->check_probe_loss = 0;
     if (pcb->cc.mode == TCP_CC_PROBE_BW) {
@@ -510,7 +520,7 @@ bbr3_update_rtt(struct tcp_pcb *pcb, const struct tcp_rate_sample *rs, int round
     pcb->cc.mode = TCP_CC_PROBE_RTT;
     b->probe_stopping = 1;
     b->probe_rtt_started = 0;
-    b->next_round_delivered = pcb->cc.delivered;
+    bbr3_start_round(pcb);
   }
   if (pcb->cc.mode == TCP_CC_PROBE_RTT) {
     tcp_rate_mark_app_limited(pcb);
@@ -518,7 +528,7 @@ bbr3_update_rtt(struct tcp_pcb *pcb, const struct tcp_rate_sample *rs, int round
       b->probe_rtt_started = 1;
       b->probe_rtt_round_done = 0;
       b->probe_rtt_stamp = rs->now_us;
-      b->next_round_delivered = pcb->cc.delivered;
+      bbr3_start_round(pcb);
     } else if (b->probe_rtt_started) {
       if (round_start) {
         b->probe_rtt_round_done = 1;
@@ -686,11 +696,14 @@ bbr3_ack(struct tcp_pcb *pcb, const struct tcp_rate_sample *rs)
   b->bw_latest = LWIP_MAX(b->bw_latest, rs->rate);
   b->inflight_latest = LWIP_MAX(b->inflight_latest, rs->delivered);
   if (round_start) {
-    b->next_round_delivered = pcb->cc.delivered;
+    bbr3_start_round(pcb);
     if (b->rounds_since_probe < 63U) {
       ++b->rounds_since_probe;
     }
   }
+  /* Section 2.2. Compressed ACKs can drain the window before the
+   * sender refills it. Include the first ACK of each delivery round. */
+  b->cwnd_limited_in_round |= rs->cwnd_limited;
   if (rs->rate && (!rs->app_limited || rs->rate >= bbr3_max_bw(b))) {
     b->bw_current = LWIP_MAX(b->bw_current, rs->rate);
   }

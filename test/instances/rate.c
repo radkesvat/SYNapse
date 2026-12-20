@@ -111,6 +111,24 @@ compressed_ack(void)
 }
 
 static void
+window_before_loss(void)
+{
+  struct flight f;
+  start(&f);
+  send_new(&f, 0, 6000);
+  send_new(&f, 1, 6000);
+  /* The window filled without another write. Loss detection reduces
+   * the flight before the next ACK, which reports no new delivery. */
+  test_advance(20);
+  tcp_cc_recovery_start(&f.pcb, &f.seg[0]);
+  deliver(&f, 0, NULL);
+  CHECK(!f.rs.acked && f.rs.new_lost == 6000);
+  test_advance(1);
+  deliver(&f, 12000, NULL);
+  CHECK(f.rs.prior_in_flight == 6000 && f.rs.cwnd_limited);
+}
+
+static void
 partial_and_selective(void)
 {
   struct flight f;
@@ -252,6 +270,7 @@ void
 test_rate(void)
 {
   compressed_ack();
+  window_before_loss();
   partial_and_selective();
   loss_and_requeue();
   invalid_and_idle();

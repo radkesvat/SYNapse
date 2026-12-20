@@ -322,6 +322,37 @@ probe_loss_threshold(int sack)
 }
 
 static void
+probe_compressed_acks(void)
+{
+  struct flow f;
+  struct tcp_bbr3 *b = &f.pcb.cc.model.bbr3;
+  cruise(&f);
+  b->inflight_longterm = 5 * mss;
+  f.rs.acked = mss;
+  f.rs.in_flight = 0;
+  probe_up(&f);
+  CHECK(f.pcb.cwnd == 5 * mss && b->probe_up_acked_per_inc == 5 * mss);
+
+  /* The first ACK sees a full window. Two more segments are acknowledged
+   * before the pacer can replace any of the five original segments. */
+  f.rs.cwnd_limited = 1;
+  f.rs.in_flight = 4 * mss;
+  ack(&f, rtt, 1);
+  CHECK(b->inflight_longterm == 5 * mss);
+  f.rs.cwnd_limited = 0;
+  f.rs.acked = 2 * mss;
+  f.rs.in_flight = 2 * mss;
+  ack(&f, 0, 0);
+  CHECK(b->inflight_longterm == 6 * mss && f.pcb.cwnd == 6 * mss);
+
+  /* The next ACK covers a later send. This round never filled its window. */
+  f.rs.acked = 3 * mss;
+  f.rs.in_flight = 0;
+  ack(&f, rtt, 1);
+  CHECK(b->inflight_longterm == 6 * mss && f.pcb.cwnd == 6 * mss);
+}
+
+static void
 probe_growth_and_loss(void)
 {
   struct flow f;
@@ -482,6 +513,7 @@ test_bbr3(void)
   probe_loss_threshold(1);
 #endif
   probe_growth_and_loss();
+  probe_compressed_acks();
   shortterm_and_max_filter();
   aggregation_and_small_bdp();
   arithmetic_limits();

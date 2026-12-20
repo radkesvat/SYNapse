@@ -37,6 +37,7 @@ struct tcp_bbr3 {
   u8_t prev_probe_too_high, prev_probe_precautionary;
   u8_t probe_rtt_started, probe_rtt_round_done;
   u8_t idle_restart;
+  u8_t cwnd_limited_in_round;
 };
 
 #endif /* LWIP_TCP && LWIP_TCP_BBR3 */

@@ -130,6 +130,9 @@ tcp_rate_sent(struct tcp_pcb *pcb, struct tcp_seg *seg, u64_t now_us)
     flags |= RATE_APP_LIMITED;
   }
   cc->in_flight += len;
+  if (cc->in_flight >= pcb->cwnd) {
+    cc->cwnd_limited = 1;
+  }
   tx->sent_us = now_us;
   tx->delivered = (u32_t)cc->delivered;
   tx->lost = (u32_t)cc->lost;
@@ -320,7 +323,11 @@ tcp_rate_ack_end(struct tcp_pcb *pcb, struct tcp_rate_sample *rs)
   }
   rs->in_flight = cc->in_flight;
   cc->pending_loss = 0;
-  cc->cwnd_limited = 0;
+  /* Preserve the send-side observation across loss-only reports.
+   * The controller decides when its packet-timed round ends. */
+  if (rs->acked) {
+    cc->cwnd_limited = 0;
+  }
   cc->ops->ack(pcb, rs);
 }
 #endif /* LWIP_TCP && LWIP_TCP_CC */
