@@ -1704,7 +1704,7 @@ tcp_receive(struct tcp_pcb *pcb)
         if (pcb->ooseq == NULL) {
           pcb->ooseq = tcp_seg_copy(&inseg);
 #if LWIP_TCP_SACK_OUT
-          if (pcb->flags & TF_SACK) {
+          if ((pcb->ooseq != NULL) && (pcb->flags & TF_SACK)) {
             /* All the SACKs should be invalid, so we can simply store the most recent one: */
             pcb->rcv_sacks[0].left = seqno;
             pcb->rcv_sacks[0].right = seqno + inseg.len;
@@ -1726,7 +1726,7 @@ tcp_receive(struct tcp_pcb *pcb)
 #if LWIP_TCP_SACK_OUT
           /* This is the left edge of the lowest possible SACK range.
              It may start before the newly received segment (possibly adjusted below). */
-          u32_t sackbeg = TCP_SEQ_LT(seqno, pcb->ooseq->tcphdr->seqno) ? seqno : pcb->ooseq->tcphdr->seqno;
+          u32_t sackbeg = pcb->ooseq->tcphdr->seqno;
 #endif /* LWIP_TCP_SACK_OUT */
           struct tcp_seg *next, *prev = NULL;
           for (next = pcb->ooseq; next != NULL; next = next->next) {
@@ -1858,9 +1858,9 @@ tcp_receive(struct tcp_pcb *pcb)
 #if LWIP_TCP_SACK_OUT
           if (pcb->flags & TF_SACK) {
             if (prev == NULL) {
-              /* The new segment is at the beginning. sackbeg should already be set properly.
-                 We need to find the right edge. */
+              /* A prepend can fail. Report only the retained range. */
               next = pcb->ooseq;
+              sackbeg = next->tcphdr->seqno;
             } else if (prev->next != NULL) {
               /* The new segment was added after 'prev'. If there is a "hole" between 'prev' and 'prev->next',
                  we need to move sackbeg. After that we should find the right edge. */
