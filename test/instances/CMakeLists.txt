@@ -67,21 +67,25 @@ add_sender_test(rack_no_ts  1 0 0 1 LWIP_TCP_SACK_OUT=0 LWIP_TCP_TIMESTAMPS=0 LW
 add_sender_test(rack_ack    1 1 1 1 LWIP_TCP_TIMESTAMPS=1)
 add_sender_test(rack_manual 0 0 1 1 LWIP_TIMERS=0 LWIP_NOASSERT=1)
 
-# Exercise pacing with both the wrapping sys_now() and a microsecond clock.
-function(add_cc_test name multi shared ack)
+# Exercise TCP pacing with and without a congestion controller.
+function(add_cc_test name multi shared ack bbr)
     add_raw_test(${name} main.c ${multi} ${shared} ${ack})
     target_sources(${name} PRIVATE pacing.c)
-    target_compile_definitions(${name} PRIVATE TEST_TCP_CC=1 LWIP_TCP_PACING=1 ${ARGN})
+    target_compile_definitions(${name} PRIVATE TEST_TCP_CC=1 LWIP_TCP_PACING=1
+        LWIP_TCP_BBR=${bbr} ${ARGN})
+    if(bbr)
+        target_sources(${name} PRIVATE rate.c congestion.c bbr.c)
+    endif()
     if(shared)
         target_link_libraries(${name} PRIVATE Threads::Threads)
     endif()
 endfunction()
 
-add_cc_test(pacing        0 0 0)
-add_cc_test(pacing_manual 0 0 0 LWIP_TIMERS=0)
-add_cc_test(pacing_instance_manual 1 0 0 TEST_CLOCK_US=1 LWIP_TIMERS=0)
-target_sources(pacing_instance_manual PRIVATE rate.c)
-target_compile_definitions(pacing_instance_manual PRIVATE LWIP_TCP_CC=1)
+add_cc_test(pacing        0 0 0 0)
+add_cc_test(pacing_manual 0 0 0 0 LWIP_TIMERS=0)
+add_cc_test(pacing_instance_manual 1 0 0 0 TEST_CLOCK_US=1 LWIP_TIMERS=0)
+add_cc_test(bbr           0 0 0 1 TCP_DEFAULT_CC=TCP_CC_BBR LWIP_WND_SCALE=0)
+add_cc_test(bbr_manual    0 0 0 1 LWIP_TIMERS=0 LWIP_TCP_SACK_IN=1 LWIP_TCP_RACK=1)
 
 add_stack_test(single_netif  1 0 1)
 target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)

@@ -126,10 +126,13 @@ PACK_STRUCT_END
 #if (LWIP_TCP_CC || LWIP_TCP_PACING) && (!LWIP_TCP || !LWIP_HAVE_INT64)
 #error "TCP congestion controllers and pacing require LWIP_TCP and LWIP_HAVE_INT64"
 #endif
+#if LWIP_TCP_BBR && !LWIP_TCP_CC
+#error "BBR requires LWIP_TCP_CC"
+#endif
 #if LWIP_TCP_CC && !LWIP_TCP_PACING
 #error "LWIP_TCP_CC requires LWIP_TCP_PACING"
 #endif
-#if TCP_DEFAULT_CC != TCP_CC_CLASSIC
+#if (TCP_DEFAULT_CC != TCP_CC_CLASSIC) && !(LWIP_TCP_BBR && TCP_DEFAULT_CC == TCP_CC_BBR)
 #error "TCP_DEFAULT_CC must select a compiled-in TCP congestion controller"
 #endif
 #ifndef BYTE_ORDER

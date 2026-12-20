@@ -209,7 +209,7 @@ typedef u16_t tcpflags_t;
 #define TCP_ALLFLAGS 0xffffU
 
 #if LWIP_TCP_CC
-/** Congestion control state reported by tcp_get_congestion_info(). */
+/** BBR state reported by tcp_get_congestion_info(). */
 enum tcp_cc_mode { TCP_CC_INACTIVE, TCP_CC_STARTUP, TCP_CC_DRAIN, TCP_CC_PROBE_BW, TCP_CC_PROBE_RTT };
 
 /** Sender measurements in payload bytes, bytes per second and microseconds. */

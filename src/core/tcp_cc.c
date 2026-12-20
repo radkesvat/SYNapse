@@ -18,6 +18,10 @@ static const struct tcp_cc_ops *
 tcp_cc_lookup(u8_t id)
 {
   switch (id) {
+#if LWIP_TCP_BBR
+  case TCP_CC_BBR:
+    return &tcp_bbr_ops;
+#endif
   default:
     return NULL;
   }

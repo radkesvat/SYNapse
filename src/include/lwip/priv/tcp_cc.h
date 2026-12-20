@@ -13,6 +13,9 @@
 #if LWIP_TCP && LWIP_TCP_CC
 #include "lwip/tcpbase.h"
 #include "lwip/priv/tcp_rate.h"
+#if LWIP_TCP_BBR
+#include "lwip/priv/tcp_bbr.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +35,10 @@ struct tcp_cc_ops {
   void (*event)(struct tcp_pcb *pcb, enum tcp_cc_event event, u64_t now_us);
   void (*loss)(struct tcp_pcb *pcb, const struct tcp_cc_loss *loss);
 };
+
+#if LWIP_TCP_BBR
+extern const struct tcp_cc_ops tcp_bbr_ops;
+#endif
 
 struct tcp_cc {
   const struct tcp_cc_ops *ops;
@@ -58,6 +65,11 @@ struct tcp_cc {
   u8_t cwnd_limited;
   u8_t syn_sends;
   u8_t data_sent;
+#if LWIP_TCP_BBR
+  union {
+    struct tcp_bbr bbr;
+  } model;
+#endif
 };
 
 #define tcp_cc_active(pcb) ((pcb)->cc.ops != NULL)
