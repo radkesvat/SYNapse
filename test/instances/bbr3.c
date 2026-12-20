@@ -201,7 +201,7 @@ loss_in_startup(void)
   CHECK(f.pcb.cc.mode == TCP_CC_STARTUP && !f.pcb.cc.model.bbr3.full_bw_reached);
   CHECK(f.pcb.cc.model.bbr3.inflight_longterm == (u32_t)-1);
 
-  /* Without SACK, even a single loss below two percent is significant. */
+  /* Classic fast recovery ends before the ACK reaches BBR. */
 #if LWIP_TCP_SACK_IN
   f.pcb.flags &= (tcpflags_t)~TF_SACK;
 #endif
@@ -296,6 +296,32 @@ probe_loss_and_undo(void)
 }
 
 static void
+probe_loss_threshold(int sack)
+{
+  struct flow f;
+  const int rack = sack && LWIP_TCP_RACK;
+  u32_t bytes;
+  /* At and below 2% only an active RACK detector can keep probing.
+   * Without it the first loss ends the probe, even with SACK. */
+  for (bytes = 239; bytes <= 241; ++bytes) {
+    cruise(&f);
+#if LWIP_TCP_SACK_IN
+    if (!sack) {
+      f.pcb.flags &= (tcpflags_t)~TF_SACK;
+    }
+#endif
+    probe_up(&f);
+    event(&f, TCP_CC_RECOVERY_START);
+    lost(&f, bytes, 12000);
+    if (rack && bytes <= 240) {
+      CHECK(f.pcb.cc.model.bbr3.phase == BBR3_UP && f.pcb.cc.model.bbr3.check_probe_loss);
+    } else {
+      CHECK(f.pcb.cc.model.bbr3.phase == BBR3_DOWN && !f.pcb.cc.model.bbr3.check_probe_loss);
+    }
+  }
+}
+
+static void
 probe_growth_and_loss(void)
 {
   struct flow f;
@@ -305,11 +331,6 @@ probe_growth_and_loss(void)
   cruise(&f);
   probe_up(&f);
   event(&f, TCP_CC_RECOVERY_START);
-#if LWIP_TCP_SACK_IN
-  lost(&f, 240, 12000); /* exactly 2% */
-  CHECK(b->phase == BBR3_UP);
-  f.rs.lost = 0;
-#endif
   lost(&f, mss, 12000);
   CHECK(b->phase == BBR3_DOWN && b->inflight_longterm == 11224);
   lost(&f, mss, 5000);
@@ -456,6 +477,10 @@ test_bbr3(void)
   loss_in_startup();
   probe_rtt();
   probe_loss_and_undo();
+  probe_loss_threshold(0);
+#if LWIP_TCP_SACK_IN
+  probe_loss_threshold(1);
+#endif
   probe_growth_and_loss();
   shortterm_and_max_filter();
   aggregation_and_small_bdp();

@@ -119,7 +119,9 @@ The sampler checks for a gap in application supply before a write, ACK or recove
 
 [Loss detection](instances.md#tcp-loss-recovery) still uses RACK and tail probes when enabled and negotiated. Without SACK, cumulative ACKs and classic fast retransmit still work. BBR controls its own congestion window in either case. It retains the peer's advertised window, timeout backoff and the transport's retransmission queues. With RACK and TCP timestamps, an older echo on a covering ACK can undo a spurious first retry. A timeout undo additionally requires coverage of the original flight before another retransmission.
 
-BBRv3 records the bytes declared lost by a timeout and reduces its congestion window. It excludes those declarations from the fast-recovery loss test for leaving Startup, as described in [draft section 5.3.1.3](https://datatracker.ietf.org/doc/html/draft-ietf-ccwg-bbr-07#section-5.3.1.3).
+BBRv3 uses the connection's active loss detector to choose its loss thresholds. With RACK, a loss rate above 2% ends an upward bandwidth probe. Leaving [Startup due to loss](https://datatracker.ietf.org/doc/html/draft-ietf-ccwg-bbr-07#section-5.3.1.3) also requires at least six fast-recovery loss events in a round. Classic fast retransmit reports just one missing segment per recovery episode, so one loss suffices to leave Startup or end an upward probe. This applies even when the sender uses SACK to track delivery.
+
+A retransmission timeout still records lost bytes and reduces the congestion window. Timeout losses do not count toward leaving Startup.
 
 ## Memory and validation
 

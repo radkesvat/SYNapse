@@ -269,31 +269,25 @@ bbr3_lower_bounds(struct tcp_pcb *pcb)
   b->inflight_shortterm = LWIP_MAX(inflight, b->inflight_latest);
 }
 
-static int
-bbr3_has_sack(const struct tcp_pcb *pcb)
-{
-#if LWIP_TCP_SACK_IN
-  return tcp_sack_active(pcb);
-#else
-  LWIP_UNUSED_ARG(pcb);
-  return 0;
-#endif
-}
-
+/* Sections 5.3.1.3 and 5.5.10.2 assume selective ACKs enable detection
+ * of multiple losses per round. In SYNapse only RACK can do that.
+ * Classic fast retransmit reports one hole even with a SACK scoreboard. */
 static int
 bbr3_excess_loss(const struct tcp_pcb *pcb, u32_t lost, u32_t inflight)
 {
-  return lost && (!bbr3_has_sack(pcb) || lost > inflight / BBR3_LOSS_DENOM);
+#if !LWIP_TCP_RACK
+  LWIP_UNUSED_ARG(pcb);
+#endif
+  return lost && (!tcp_rack_active(pcb) || lost > inflight / BBR3_LOSS_DENOM);
 }
 
 static int
 bbr3_startup_loss(const struct tcp_pcb *pcb, const struct tcp_rate_sample *rs)
 {
   u8_t events = pcb->cc.model.bbr3.loss_events;
-  /* Without SACK the first advancing ACK ends fast recovery before
-   * reaching this controller. It can cover the repair itself, with no
-   * additional losses since its retransmission. Use the recorded loss. */
-  if (!bbr3_has_sack(pcb)) {
+  /* The first advancing ACK ends classic fast recovery before this
+   * callback. It can cover the repair itself, so use the recorded loss. */
+  if (!tcp_rack_active(pcb)) {
     return events != 0;
   }
   return pcb->cc.in_recovery && events >= BBR3_STARTUP_LOSSES &&

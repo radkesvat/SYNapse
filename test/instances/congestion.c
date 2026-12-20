@@ -369,29 +369,43 @@ close_with_pending_output(u8_t algorithm)
 }
 
 static void
-fast_recovery(u8_t algorithm)
+fast_recovery(u8_t algorithm, int sack)
 {
   struct connection c;
+  const int rack = sack && LWIP_TCP_RACK;
+  u64_t initial_rate;
   unsigned i;
-  open_peer(&c, algorithm, 0, 0);
+  open_peer(&c, algorithm, 0, sack);
+  initial_rate = c.pcb->pacing.rate;
   queue(&c, 4);
   flush(&c);
   CHECK(c.sent == 4);
   test_advance(rtt_ms);
+  /* The first segment is missing. Each duplicate ACK reports one more
+   * segment beyond the gap when the peer negotiated SACK. */
   for (i = 0; i < 3; ++i) {
-    input(&c, TCP_ACK, c.base, 0, 0);
+    if (sack) {
+      input(&c, TCP_ACK, c.base, c.base + c.size, c.base + (2U + i) * c.size);
+    } else {
+      input(&c, TCP_ACK, c.base, 0, 0);
+    }
   }
-  CHECK(c.sent == 5 && c.last_seq == c.base && (c.pcb->flags & TF_INFR));
+  CHECK(c.sent == 5 && c.last_seq == c.base);
+  CHECK(rack ? tcp_rack_in_recovery(c.pcb) : (c.pcb->flags & TF_INFR) != 0);
   if (algorithm != TCP_CC_CLASSIC) {
-    CHECK(c.pcb->cc.in_recovery && c.pcb->cc.lost == c.size && c.pcb->cc.in_flight == 4U * c.size);
+    CHECK(c.pcb->cc.in_recovery && c.pcb->cc.lost == c.size);
+    CHECK(c.pcb->cc.delivered == (sack ? 3U * c.size : 0));
+    CHECK(c.pcb->cc.in_flight == (sack ? 1U : 4U) * c.size);
   }
+  c.echo = sys_now();
   test_advance(rtt_ms);
   input(&c, TCP_ACK, c.pcb->snd_nxt, 0, 0);
   CHECK(!(c.pcb->flags & TF_INFR) && !c.pcb->cc.in_recovery && !c.pcb->cc.in_flight);
   CHECK(c.pcb->cc.delivered == (algorithm == TCP_CC_CLASSIC ? 0 : 4U * c.size));
   if (algorithm == TCP_CC_BBR3) {
-    /* With no SACK one loss during fast recovery is sufficient. */
-    CHECK(c.pcb->cc.mode != TCP_CC_STARTUP);
+    /* Only RACK can report multiple losses in this recovery. */
+    CHECK(c.pcb->cc.mode == (rack ? TCP_CC_STARTUP : TCP_CC_PROBE_BW));
+    CHECK(rack ? c.pcb->pacing.rate == initial_rate : c.pcb->pacing.rate < initial_rate);
   }
   stop(&c);
 }
@@ -507,6 +521,9 @@ timeout_recovery(u8_t algorithm, int spurious)
   /* The first delivery covers the whole flight, including the wait for
    * the timeout and the refused retry, even if recovery is undone. */
   CHECK(c.pcb->cc.bw == c.pcb->cc.delivered * 1000000U / (tcp_now_us() - start_us));
+  if (algorithm == TCP_CC_BBR3) {
+    CHECK(c.pcb->cc.mode == TCP_CC_STARTUP);
+  }
 #if LWIP_TCP_RACK && LWIP_TCP_TIMESTAMPS
   /* The ACK covers the original flight. Only an echo older than the
    * sole retransmission is evidence of reordering. */
@@ -831,7 +848,7 @@ exercise(u8_t algorithm)
   initial_idle(algorithm);
   partial_delivery(algorithm);
   close_with_pending_output(algorithm);
-  fast_recovery(algorithm);
+  fast_recovery(algorithm, 0);
   window_probe(algorithm, 1);
   window_probe(algorithm, 0);
   ack_before_pacing_timer(algorithm);
@@ -861,12 +878,15 @@ exercise(u8_t algorithm)
 void
 test_congestion(void)
 {
-  fast_recovery(TCP_CC_CLASSIC);
+  fast_recovery(TCP_CC_CLASSIC, 0);
 #if LWIP_TCP_BBR
   exercise(TCP_CC_BBR);
 #endif
 #if LWIP_TCP_BBR3
   exercise(TCP_CC_BBR3);
+#if LWIP_TCP_SACK_IN
+  fast_recovery(TCP_CC_BBR3, 1);
+#endif
   startup_after_timeout();
 #endif
 }
