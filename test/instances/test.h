@@ -29,5 +29,6 @@ void test_bbr(void);
 void test_bbr3(void);
 void test_rate(void);
 void test_congestion(void);
+void test_bbr_flow(void);
 
 #endif

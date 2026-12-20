@@ -51,11 +51,12 @@ test_advance(unsigned ms)
 }
 #endif
 
+/* Deterministic port and probe choices, independent of thread scheduling. */
+static _Thread_local unsigned int seed = 1;
+
 unsigned int
 lwip_port_rand(void)
 {
-  /* Deterministic port choices, independent of thread scheduling. */
-  static _Thread_local unsigned int seed = 1;
   seed = 1664525U * seed + 1013904223U;
   return seed;
 }
@@ -86,6 +87,12 @@ sys_arch_unprotect(sys_prot_t previous)
 int
 main(void)
 {
+#ifdef TEST_BBR_FLOW
+  const char *run_seed = getenv("SYNAPSE_BBR_SEED");
+  if (run_seed != NULL) {
+    seed = (unsigned int)strtoul(run_seed, NULL, 10);
+  }
+#endif
 #if LWIP_MULTI_INSTANCE
   void *storage;
   lwip_instance_t *instance;
@@ -132,6 +139,9 @@ main(void)
   lwip_instance_leave(instance);
   CHECK(lwip_instance_destroy(instance) == ERR_OK);
   free(storage);
+#ifdef TEST_BBR_FLOW
+  test_bbr_flow();
+#endif
 #ifdef TEST_TCP_RECOVERY
 #if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
   test_rack_isolation();

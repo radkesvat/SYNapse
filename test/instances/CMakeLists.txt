@@ -96,7 +96,8 @@ add_cc_test(bbr           0 0 0 1 0 TCP_DEFAULT_CC=TCP_CC_BBR LWIP_WND_SCALE=0)
 add_cc_test(bbr3          1 0 0 0 1 TCP_DEFAULT_CC=TCP_CC_BBR3 TEST_CLOCK_US=1
     LWIP_TCP_SACK_IN=1 LWIP_TCP_SACK_OUT=0)
 add_cc_test(bbr_both      1 1 1 1 1 TEST_CLOCK_US=1 LWIP_TCP_SACK_IN=1
-    LWIP_TCP_RACK=1 LWIP_TCP_TIMESTAMPS=1)
+    LWIP_TCP_RACK=1 LWIP_TCP_TIMESTAMPS=1 TEST_BBR_FLOW=1)
+target_sources(bbr_both PRIVATE bbr_flow.c)
 add_cc_test(bbr_manual    0 0 0 1 1 LWIP_TIMERS=0 LWIP_TCP_SACK_IN=1 LWIP_TCP_RACK=1)
 
 add_stack_test(single_netif  1 0 1)
