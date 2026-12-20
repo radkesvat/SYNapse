@@ -350,7 +350,7 @@ struct tcp_pcb {
   u32_t lastack; /* Highest acknowledged seqno. */
 
 #if LWIP_TCP_SACK_IN
-  /* Fully SACKed segments remain on unacked until cumulatively acknowledged. */
+  /* Fully SACKed segments on both send queues await a cumulative ACK. */
   u32_t rack_sacked_bytes;
   u16_t rack_sacked_out;
 #endif

@@ -509,6 +509,215 @@ timeout_recovery(u8_t algorithm, int spurious)
 
 #if LWIP_TCP_SACK_IN
 static void
+start_timeout(struct connection *c, u8_t algorithm)
+{
+  open_peer(c, algorithm, 0, 1);
+  queue(c, 4);
+  flush(c);
+  CHECK(c->sent == 4);
+  test_advance(1000);
+  tcp_poll(c->pcb, NULL, 4);
+  c->pcb->rtime = (s16_t)(c->pcb->rto - 1);
+  tcp_slowtmr();
+  CHECK(c->sent == 5 && c->last_seq == c->base && (c->pcb->flags & TF_RTO));
+  CHECK(c->pcb->unacked && c->pcb->unsent && c->pcb->cc.in_flight == c->size);
+  c->echo = sys_now();
+  test_advance(rtt_ms);
+}
+
+/* Only the first retry has left after RTO. A SACK for the original
+ * tail must reach the sampler even while the tail is queued for retry. */
+static void
+sack_after_timeout(u8_t algorithm)
+{
+  struct connection c;
+  u32_t end;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  input(&c, TCP_ACK, c.base + c.size, c.base + 2U * c.size, end);
+  flush(&c);
+  CHECK(c.pcb->cc.delivered == 3U * c.size && c.pcb->cc.in_flight == c.size);
+  CHECK(c.sent == 6 && c.last_seq == c.base + c.size);
+  CHECK(c.pcb->rack_sacked_out == 2 && c.pcb->rack_sacked_bytes == 2U * c.size);
+  CHECK(c.pcb->snd_buf == TCP_SND_BUF - 3U * c.size && !c.pcb->unsent);
+  input(&c, TCP_ACK, c.base + c.size, c.base + 2U * c.size, end);
+  CHECK(c.pcb->cc.delivered == 3U * c.size && c.pcb->cc.in_flight == c.size && c.sent == 6);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(c.pcb->cc.delivered == 4U * c.size && !c.pcb->cc.in_flight && c.sent == 6);
+  CHECK(!c.pcb->cc.in_recovery && !(c.pcb->flags & TF_RTO));
+  CHECK(!c.pcb->rack_sacked_out && !c.pcb->rack_sacked_bytes);
+  CHECK(!c.pcb->unacked && !c.pcb->unsent && !c.pcb->snd_queuelen && c.pcb->snd_buf == TCP_SND_BUF);
+  stop(&c);
+}
+
+/* One block covers a successful retry on unacked and an original on
+ * unsent. The latter must not wait for more window or pacing credit. */
+static void
+sack_across_queues(u8_t algorithm)
+{
+  struct connection c;
+  u32_t end;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  c.window = (u16_t)(2U * c.size);
+  input(&c, TCP_ACK, c.base + c.size, 0, 0);
+  flush(&c);
+  CHECK(c.sent == 7 && c.pcb->cc.in_flight == 2U * c.size);
+  CHECK(c.pcb->unsent && !c.pcb->unsent->next);
+  input(&c, TCP_ACK, c.base + c.size, c.base + 2U * c.size, end);
+  CHECK(c.pcb->rack_sacked_out == 2 && c.pcb->cc.delivered == 3U * c.size);
+  CHECK(!c.pcb->unsent && c.sent == 7 && c.pcb->cc.in_flight == c.size);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_flight && c.pcb->cc.delivered == 4U * c.size && !c.pcb->rack_sacked_bytes);
+  stop(&c);
+}
+
+/* A refused retry leaves all remaining segments on unsent. Check both
+ * a cumulative ACK of the originals and a peer that discards the tail. */
+static void
+sack_while_retry_blocked(u8_t algorithm, int renege)
+{
+  struct connection c;
+  u32_t end;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  c.refuse = 1;
+  input(&c, TCP_ACK, c.base + c.size, c.base + 2U * c.size, end);
+  CHECK(!c.refuse && c.sent == 5 && !c.pcb->unacked && c.pcb->unsent);
+  CHECK(c.pcb->rack_sacked_out == 2 && c.pcb->cc.delivered == 3U * c.size && !c.pcb->cc.in_flight);
+  test_advance(rtt_ms);
+  if (renege) {
+    input(&c, TCP_ACK, c.base + 2U * c.size, 0, 0);
+    flush(&c);
+    CHECK(!c.pcb->rack_sacked_out && !c.pcb->rack_sacked_bytes);
+    CHECK(c.pcb->cc.delivered == 4U * c.size && c.pcb->cc.in_flight == 2U * c.size);
+    CHECK(c.sent == 7 && c.last_seq == end - c.size);
+    test_advance(rtt_ms);
+  }
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_flight && c.pcb->cc.delivered == 4U * c.size);
+  CHECK(!c.pcb->rack_sacked_out && !c.pcb->rack_sacked_bytes && !c.pcb->snd_queuelen);
+  stop(&c);
+}
+
+/* A second RTO invalidates the first timeout's SACK information, but
+ * must not truncate recovery or let the sampler count those bytes twice. */
+static void
+sack_repeated_timeout(u8_t algorithm, int refuse)
+{
+  struct connection c;
+  u32_t end, ackno;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  c.window = c.size;
+  c.refuse = refuse;
+  ackno = c.base + (refuse ? c.size : 0U);
+  input(&c, TCP_ACK, ackno, c.base + 2U * c.size, end);
+  CHECK(!c.refuse && c.sent == 5 && c.pcb->rack_sacked_out == 2);
+  CHECK((c.pcb->unacked == NULL) == refuse);
+  CHECK(c.pcb->unsent && c.pcb->unsent->next && tcp_seg_sacked(c.pcb->unsent->next));
+  test_advance(1000);
+  c.pcb->rtime = (s16_t)(c.pcb->rto - 1);
+  tcp_slowtmr();
+  CHECK(c.sent == 6 && c.last_seq == ackno && c.pcb->cc.in_flight == c.size);
+  CHECK(!c.pcb->rack_sacked_out && !c.pcb->rack_sacked_bytes);
+  CHECK(c.pcb->unsent && c.pcb->unsent->next && !tcp_seg_sacked(c.pcb->unsent->next));
+  CHECK(c.pcb->rto_end == end && c.pcb->cwnd == c.pcb->mss);
+  c.window = 65535;
+  c.echo = sys_now();
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, c.base + c.size, c.base + 2U * c.size, end);
+  flush(&c);
+  CHECK((c.pcb->flags & TF_RTO) && c.pcb->cc.in_recovery);
+  CHECK(c.pcb->cc.delivered == 3U * c.size && c.pcb->cc.in_flight == c.size);
+  CHECK(c.pcb->rack_sacked_out == 2 && c.sent == (refuse ? 6U : 7U));
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_recovery && !c.pcb->cc.in_flight && c.pcb->cc.delivered == 4U * c.size);
+  stop(&c);
+}
+
+static void
+sack_at_cumulative_ack(u8_t algorithm)
+{
+  struct connection c;
+  u32_t end, next;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  next = c.base + c.size;
+  /* The cumulative ACK says this very byte is missing. A block
+   * starting here cannot credit the retry or any of its successors. */
+  c.window = 0;
+  input(&c, TCP_ACK, next, next, end);
+  CHECK(!c.pcb->rack_sacked_out && !c.pcb->rack_sacked_bytes);
+  CHECK(c.pcb->cc.delivered == c.size && c.sent == 5 && !c.pcb->unacked && c.pcb->unsent);
+  c.window = 65535;
+  input(&c, TCP_ACK, next, next + c.size, end);
+  flush(&c);
+  CHECK(c.sent == 6 && c.last_seq == next && c.pcb->cc.delivered == 3U * c.size);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_flight && c.pcb->cc.delivered == 4U * c.size);
+  stop(&c);
+}
+
+static void
+sack_split_retry(u8_t algorithm)
+{
+  struct connection c;
+  const u16_t split = 400;
+  u32_t end, next;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  next = c.base + c.size;
+  /* The first block only partly covers segment 2. Once split to fit a
+   * smaller window, the same block covers the entire remainder. */
+  c.window = 0;
+  input(&c, TCP_ACK, next, next + split, end);
+  CHECK(c.sent == 5 && c.pcb->cc.delivered == 3U * c.size && c.pcb->persist_backoff);
+  CHECK(c.pcb->rack_sacked_out == 2 && !tcp_seg_sacked(c.pcb->unsent));
+  CHECK(tcp_split_unsent_seg(c.pcb, split) == ERR_OK);
+  c.window = split;
+  input(&c, TCP_ACK, next, next + split, end);
+  CHECK(c.sent == 6 && c.last_seq == next && c.pcb->cc.in_flight == split);
+  CHECK(!c.pcb->unsent && c.pcb->rack_sacked_out == 3);
+  CHECK(c.pcb->cc.delivered == 4U * c.size - split && c.pcb->rack_sacked_bytes == 3U * c.size - split);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_flight && c.pcb->cc.delivered == 4U * c.size && !c.pcb->rack_sacked_bytes);
+  stop(&c);
+}
+
+static void
+sack_last_hole(u8_t algorithm)
+{
+  struct connection c;
+  const u8_t byte = 1;
+  u32_t end;
+  start_timeout(&c, algorithm);
+  end = c.pcb->snd_nxt;
+  tcp_nagle_enable(c.pcb);
+  input(&c, TCP_ACK, c.base + c.size, c.base + 2U * c.size, end - c.size);
+  flush(&c);
+  CHECK(c.sent == 7 && c.last_seq == end - c.size);
+  CHECK(c.pcb->cc.delivered == 2U * c.size && c.pcb->cc.in_flight == 2U * c.size);
+  /* The exception for previously sent data must not release a short
+   * fresh write just because recovery is still in progress. */
+  CHECK(tcp_write(c.pcb, &byte, 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  CHECK(tcp_output(c.pcb) == ERR_OK && c.sent == 7 && c.pcb->unsent);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  flush(&c);
+  CHECK(c.sent == 8 && c.last_seq == end && c.pcb->cc.in_flight == 1);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end + 1U, 0, 0);
+  CHECK(!c.pcb->cc.in_flight && c.pcb->cc.delivered == 4U * c.size + 1U);
+  stop(&c);
+}
+
+static void
 sack_delivery(u8_t algorithm, int renege)
 {
   struct connection c;
@@ -622,6 +831,15 @@ exercise(u8_t algorithm)
   timeout_recovery(algorithm, 1);
 #endif
 #if LWIP_TCP_SACK_IN
+  sack_after_timeout(algorithm);
+  sack_across_queues(algorithm);
+  sack_while_retry_blocked(algorithm, 0);
+  sack_while_retry_blocked(algorithm, 1);
+  sack_repeated_timeout(algorithm, 0);
+  sack_repeated_timeout(algorithm, 1);
+  sack_at_cumulative_ack(algorithm);
+  sack_split_retry(algorithm);
+  sack_last_hole(algorithm);
   sack_delivery(algorithm, 0);
   sack_delivery(algorithm, 1);
 #endif

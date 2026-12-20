@@ -31,10 +31,11 @@ struct tcp_sack_blocks {
 
 /* tcp_seg.rack_flags */
 #define TCP_SEG_SACKED 0x01U /* the peer reported this entire segment */
+#define tcp_seg_sacked(seg) (((seg)->rack_flags & TCP_SEG_SACKED) != 0)
 
 int tcp_sack_active(const struct tcp_pcb *pcb);
 
-/* The first hook reads the original unacked list. The second runs after
+/* The first hook reads both send queues. The second runs after
  * cumulative ACK processing. Call the pair only for an admitted ACK. */
 void tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks);
 #if LWIP_TCP_CC
@@ -49,6 +50,7 @@ int tcp_rack_sendable(const struct tcp_pcb *pcb, const struct tcp_seg *seg, u32_
 
 #else /* LWIP_TCP_SACK_IN */
 
+#define tcp_seg_sacked(seg) 0
 #define TCP_RACK_SENDABLE(pcb, seg, wnd)                                                                     \
   (lwip_ntohl((seg)->tcphdr->seqno) - (pcb)->lastack + (seg)->len <= (wnd))
 

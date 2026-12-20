@@ -3,9 +3,9 @@
  * Sender SACK scoreboard (RFC 2018), time-based loss detection and tail
  * loss probes (RFC 8985), with proportional rate reduction (RFC 6937).
  *
- * A SACK marks complete segments on the ordinary unacked list. Only a
- * cumulative ACK frees them. RACK retransmits directly from that list so
- * that subsequent SACKs and the normal retransmission timer still find them.
+ * A SACK marks complete, previously transmitted segments on either send
+ * queue. Only a cumulative ACK frees them. RACK retries from unacked,
+ * while timeout recovery moves outstanding segments back to unsent.
  */
 
 #include "lwip/opt.h"
@@ -18,6 +18,22 @@
 #include "lwip/sys.h"
 #include "lwip/timeouts.h"
 #endif
+
+/* Both queue walks contribute to the same ACK. In particular, take
+ * one snapshot of the RACK marker before observing any of its ranges. */
+struct rack_ack_delivery {
+  u32_t ackno;
+#if LWIP_TCP_CC
+  struct tcp_rate_sample *sample;
+#endif
+#if LWIP_TCP_RACK
+  const struct tcp_seg *newest;
+  u32_t now;
+  u32_t delivered;
+  u32_t fack_before;
+  int fack_valid;
+#endif
+};
 
 static u32_t
 rack_seg_end(const struct tcp_seg *seg)
@@ -36,6 +52,10 @@ sack_clear_marks(struct tcp_pcb *pcb, u8_t mask)
 {
   struct tcp_seg *seg;
   for (seg = pcb->unacked; seg != NULL; seg = seg->next) {
+    seg->rack_flags &= (u8_t)~mask;
+  }
+  /* Only the previously transmitted prefix of unsent can carry marks. */
+  for (seg = pcb->unsent; seg && TCP_SEQ_LT(lwip_ntohl(seg->tcphdr->seqno), pcb->snd_nxt); seg = seg->next) {
     seg->rack_flags &= (u8_t)~mask;
   }
   pcb->rack_sacked_out = 0;
@@ -84,14 +104,6 @@ rack_sent_after(u32_t time, u32_t end, u32_t prior_time, u32_t prior_end)
 {
   return TCP_SEQ_GT(time, prior_time) || (time == prior_time && TCP_SEQ_GT(end, prior_end));
 }
-
-struct rack_ack_delivery {
-  const struct tcp_seg *newest;
-  u32_t now;
-  u32_t delivered;
-  u32_t fack_before;
-  int fack_valid;
-};
 
 /* RFC 8985 section 6.2. Compare to the forward ACK on entry to avoid
  * classifying two ranges reported by the same ACK as reordering. */
@@ -173,8 +185,9 @@ rack_check_undo(struct tcp_pcb *pcb, u32_t ackno)
 #endif /* LWIP_TCP_TIMESTAMPS */
 
 static void
-rack_finish_delivery(struct tcp_pcb *pcb, u32_t ackno, const struct rack_ack_delivery *ack)
+rack_finish_delivery(struct tcp_pcb *pcb, const struct rack_ack_delivery *ack)
 {
+  u32_t ackno = ack->ackno;
   pcb->rack_delivered = ack->delivered;
   if (ack->newest != NULL) {
     u32_t xmit_ms = ack->newest->rack_xmit_ms;
@@ -204,43 +217,13 @@ rack_finish_delivery(struct tcp_pcb *pcb, u32_t ackno, const struct rack_ack_del
 
 #endif /* LWIP_TCP_RACK */
 
-#if LWIP_TCP_CC
-/* Keep the scoreboard usable without collecting a rate sample. */
-void
-tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks)
+static void
+sack_update_queue(struct tcp_pcb *pcb, struct tcp_seg *seg, const struct tcp_sack_blocks *sacks,
+                  struct rack_ack_delivery *ack)
 {
-  tcp_rack_on_ack_sample(pcb, ackno, sacks, NULL);
-}
-#endif
-
-/* Called before normal ACK processing unlinks cumulatively ACKed segments.
- * The caller validates ackno against the original [lastack, snd_nxt]. */
-#if LWIP_TCP_CC
-void
-tcp_rack_on_ack_sample(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks,
-                       struct tcp_rate_sample *sample)
-#else
-void
-tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks)
-#endif
-{
-  struct tcp_seg *seg;
+  u32_t ackno = ack->ackno;
   u8_t i;
-#if LWIP_TCP_RACK
-  struct rack_ack_delivery ack;
-#endif
-  if (!tcp_sack_active(pcb)) {
-    return;
-  }
-#if LWIP_TCP_RACK
-  ack.newest = NULL;
-  ack.now = sys_now();
-  ack.delivered = ackno - pcb->lastack;
-  ack.fack_before = pcb->rack_fack;
-  ack.fack_valid = rack_has(pcb, TCP_RACK_FACK_VALID);
-#endif
-
-  for (seg = pcb->unacked; seg != NULL && TCP_SEQ_LEQ(rack_seg_end(seg), ackno); seg = seg->next) {
+  for (; seg != NULL && TCP_SEQ_LEQ(rack_seg_end(seg), ackno); seg = seg->next) {
     u32_t len = TCP_TCPLEN(seg);
     if (seg->rack_flags & TCP_SEG_SACKED) {
       if (pcb->rack_sacked_out != 0) {
@@ -249,7 +232,7 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
       pcb->rack_sacked_bytes -= len;
 #if LWIP_TCP_RACK
       /* PRR already counted these bytes when the SACK first arrived. */
-      ack.delivered -= LWIP_MIN(ack.delivered, len);
+      ack->delivered -= LWIP_MIN(ack->delivered, len);
 #endif
       continue;
     }
@@ -258,7 +241,7 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
       pcb->rack_lost_bytes -= len;
     }
     if (seg->rack_flags & TCP_SEG_SENT) {
-      rack_on_delivered(pcb, seg, &ack, 1);
+      rack_on_delivered(pcb, seg, ack, 1);
     }
 #endif
   }
@@ -267,7 +250,7 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
   if (seg && (seg->rack_flags & TCP_SEG_SACKED)) {
     u32_t start = lwip_ntohl(seg->tcphdr->seqno);
     if (TCP_SEQ_LT(start, ackno)) {
-      ack.delivered -= LWIP_MIN(ack.delivered, ackno - start);
+      ack->delivered -= LWIP_MIN(ack->delivered, ackno - start);
     }
   }
 #endif
@@ -276,19 +259,12 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
     u32_t left = sacks->edges[2U * i];
     u32_t right = sacks->edges[2U * i + 1U];
     struct tcp_seg *s;
-    /* Unsigned offsets also reject blocks spanning the cumulative ACK
-     * across sequence wrap. Keep a possible DSACK for probe settlement. */
-    if ((left - ackno >= right - ackno) || (right - ackno > pcb->snd_nxt - ackno)) {
+    /* A SACK needs a gap after the cumulative ACK. Unsigned offsets
+     * compare both edges across sequence wrap. Leave the raw blocks
+     * available for DSACK and reneging checks without giving credit. */
+    if (left == ackno || left - ackno >= right - ackno || right - ackno > pcb->snd_nxt - ackno) {
       continue;
     }
-#if !LWIP_TCP_RACK
-    /* A contradictory report beginning at the ACK has no preceding gap.
-     * Classic fast retransmit can move that very head to unsent before
-     * reneging is checked. Never move a SACK mark along with it. */
-    if (left == ackno) {
-      continue;
-    }
-#endif
     for (s = seg; s != NULL; s = s->next) {
       u32_t start = lwip_ntohl(s->tcphdr->seqno);
       u32_t len = TCP_TCPLEN(s);
@@ -300,8 +276,8 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
       }
       s->rack_flags |= TCP_SEG_SACKED;
 #if LWIP_TCP_CC
-      if (sample != NULL) {
-        tcp_rate_sacked(pcb, sample, s);
+      if (ack->sample != NULL) {
+        tcp_rate_sacked(pcb, ack->sample, s);
       }
 #endif
       if (pcb->rack_sacked_out < 0xffffU) {
@@ -313,15 +289,60 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
         pcb->rack_lost_bytes -= len;
         s->rack_flags &= (u8_t)~TCP_SEG_LOST;
       }
-      ack.delivered += len;
+      ack->delivered += len;
       if (s->rack_flags & TCP_SEG_SENT) {
-        rack_on_delivered(pcb, s, &ack, 0);
+        rack_on_delivered(pcb, s, ack, 0);
       }
 #endif
     }
   }
+}
+
+#if LWIP_TCP_CC
+/* Keep the scoreboard usable without collecting a rate sample. */
+void
+tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks)
+{
+  tcp_rack_on_ack_sample(pcb, ackno, sacks, NULL);
+}
+#endif
+
+/* Called before normal ACK processing unlinks segments from either queue.
+ * The caller validates ackno against the original [lastack, snd_nxt]. */
+#if LWIP_TCP_CC
+void
+tcp_rack_on_ack_sample(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks,
+                       struct tcp_rate_sample *sample)
+#else
+void
+tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks)
+#endif
+{
+  struct rack_ack_delivery ack;
+  if (!tcp_sack_active(pcb)) {
+    return;
+  }
+  ack.ackno = ackno;
+#if LWIP_TCP_CC
+  ack.sample = sample;
+#endif
 #if LWIP_TCP_RACK
-  rack_finish_delivery(pcb, ackno, &ack);
+  ack.newest = NULL;
+  ack.now = sys_now();
+  ack.delivered = ackno - pcb->lastack;
+  ack.fack_before = pcb->rack_fack;
+  ack.fack_valid = rack_has(pcb, TCP_RACK_FACK_VALID);
+#endif
+
+  sack_update_queue(pcb, pcb->unacked, sacks, &ack);
+  /* Timeout and failed fast retries can leave sent data on unsent.
+   * The right-edge check in sack_update_queue excludes new writes and
+   * segments that extend past the highest byte actually sent. */
+  if (pcb->unsent && TCP_SEQ_LT(lwip_ntohl(pcb->unsent->tcphdr->seqno), pcb->snd_nxt)) {
+    sack_update_queue(pcb, pcb->unsent, sacks, &ack);
+  }
+#if LWIP_TCP_RACK
+  rack_finish_delivery(pcb, &ack);
 #endif
 }
 
@@ -508,22 +529,56 @@ rack_settle_probe(struct tcp_pcb *pcb, int duplicate_ack, const struct tcp_sack_
   return advanced && !delivered_twice;
 }
 
+/* RACK also retries an outstanding head if the peer reports the whole
+ * segment starting at the very byte it says is missing. This is a loss
+ * signal only. Never feed that range to the delivery sampler. */
+static int
+rack_head_reported(const struct tcp_pcb *pcb, const struct tcp_seg *head, const struct tcp_sack_blocks *sacks)
+{
+  u8_t i;
+  if (!sacks || !sacks->count || head != pcb->unacked || (head->rack_flags & TCP_SEG_LOST) ||
+      lwip_ntohl(head->tcphdr->seqno) != pcb->lastack) {
+    return 0;
+  }
+  for (i = 0; i < sacks->count; ++i) {
+    u32_t len = sacks->edges[2U * i + 1U] - pcb->lastack;
+    if (sacks->edges[2U * i] == pcb->lastack && len >= TCP_TCPLEN(head) &&
+        len <= pcb->snd_nxt - pcb->lastack) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 #endif /* LWIP_TCP_RACK */
 
 /* TCP receivers may discard data they previously reported. If the
  * cumulative ACK stops at a SACKed segment, forget the scoreboard. RACK
  * retries that head immediately, classic TCP keeps its normal loss signals. */
 static void
-sack_check_reneging(struct tcp_pcb *pcb)
+sack_check_reneging(struct tcp_pcb *pcb, const struct tcp_sack_blocks *sacks)
 {
   struct tcp_seg *head = pcb->unacked;
-  if (!head || !(head->rack_flags & TCP_SEG_SACKED) ||
-      TCP_SEQ_GT(lwip_ntohl(head->tcphdr->seqno), pcb->lastack)) {
+  if (pcb->unsent && TCP_SEQ_LEQ(lwip_ntohl(pcb->unsent->tcphdr->seqno), pcb->lastack)) {
+    head = pcb->unsent;
+  }
+  if (!head || TCP_SEQ_GT(lwip_ntohl(head->tcphdr->seqno), pcb->lastack)) {
+    return;
+  }
+#if LWIP_TCP_RACK
+  if (!tcp_seg_sacked(head) && !rack_head_reported(pcb, head, sacks)) {
+#else
+  LWIP_UNUSED_ARG(sacks);
+  if (!tcp_seg_sacked(head)) {
+#endif
     return;
   }
   sack_clear_marks(pcb, TCP_SEG_SACKED);
 #if LWIP_TCP_RACK
-  rack_mark_lost(pcb, head);
+  /* A head on unsent is already queued for retry. */
+  if (head == pcb->unacked) {
+    rack_mark_lost(pcb, head);
+  }
 #endif
 }
 
@@ -557,7 +612,7 @@ tcp_rack_after_ack(struct tcp_pcb *pcb, int duplicate_ack, const struct tcp_sack
       TCP_SEQ_GEQ(pcb->lastack, pcb->rack_retransmit_high_seq)) {
     pcb->rack_state &= (u16_t)~TCP_RACK_RETRANS_BOUND_VALID;
   }
-  sack_check_reneging(pcb);
+  sack_check_reneging(pcb, sacks);
   entered = rack_detect_loss(pcb, sys_now());
   if (tcp_rack_in_recovery(pcb)) {
     if (!tcp_cc_active(pcb)) {
@@ -581,8 +636,7 @@ tcp_rack_after_ack(struct tcp_pcb *pcb, int duplicate_ack, const struct tcp_sack
   pcb->rack_delivered = 0;
 #else
   LWIP_UNUSED_ARG(duplicate_ack);
-  LWIP_UNUSED_ARG(sacks);
-  sack_check_reneging(pcb);
+  sack_check_reneging(pcb, sacks);
 #endif
 }
 
@@ -662,7 +716,7 @@ tcp_rack_on_timer(struct tcp_pcb *pcb)
   }
 #endif
   now = sys_now();
-  sack_check_reneging(pcb);
+  sack_check_reneging(pcb, NULL);
   if (rack_detect_loss(pcb, now) && !tcp_cc_active(pcb)) {
     rack_update_recovery_window(pcb, 1);
   }
@@ -696,6 +750,11 @@ tcp_rack_sendable(const struct tcp_pcb *pcb, const struct tcp_seg *seg, u32_t wn
 {
   u32_t start = lwip_ntohl(seg->tcphdr->seqno);
   u32_t end = rack_seg_end(seg);
+  if ((pcb->flags & TF_RTO) && pcb->rack_sacked_bytes && !tcp_rack_in_recovery(pcb)) {
+    /* tcp_output accounts for SACKed bytes as it passes them. Using
+     * snd_nxt for pipe here would also charge every retry still queued. */
+    return end - pcb->lastack <= wnd;
+  }
 #if LWIP_TCP_RACK
   if (tcp_rack_active(pcb) && (pcb->rack_sacked_bytes || pcb->rack_lost_bytes ||
                                rack_has(pcb, TCP_RACK_RECOVERY | TCP_RACK_PROBED))) {

@@ -374,6 +374,21 @@ tcp_write_checks(struct tcp_pcb *pcb, u16_t len)
   return ERR_OK;
 }
 
+#if LWIP_TCP_SACK_IN
+/* Keep the original boundaries of a requeued tail beyond a gap. A SACK
+ * can arrive before or after a new write or FIN. Extending the segment
+ * would either hide delivery of the original or mark fresh bytes as
+ * delivered. The cumulative ACK head cannot be selectively acknowledged. */
+static int
+tcp_tail_can_extend(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
+{
+  u32_t seq = lwip_ntohl(seg->tcphdr->seqno);
+  return TCP_SEQ_GEQ(seq, pcb->snd_nxt) || TCP_SEQ_LEQ(seq, pcb->lastack) || !tcp_sack_active(pcb);
+}
+#else
+#define tcp_tail_can_extend(pcb, seg) 1
+#endif
+
 /**
  * @ingroup tcp_raw
  * Write data for sending (but does not send it immediately).
@@ -523,7 +538,7 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
        snd_wnd_max / 2. Queued segments are not resegmented here, they just
        cannot grow any further. */
     unsent_optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(last_unsent->flags, pcb);
-    if (mss_local > last_unsent->len + unsent_optlen) {
+    if (mss_local > last_unsent->len + unsent_optlen && tcp_tail_can_extend(pcb, last_unsent)) {
       space = (u16_t)(mss_local - (last_unsent->len + unsent_optlen));
     } else {
       space = 0;
@@ -1076,7 +1091,8 @@ tcp_send_fin(struct tcp_pcb *pcb)
     for (last_unsent = pcb->unsent; last_unsent->next != NULL;
          last_unsent = last_unsent->next);
 
-    if ((TCPH_FLAGS(last_unsent->tcphdr) & (TCP_SYN | TCP_FIN | TCP_RST)) == 0) {
+    if (tcp_tail_can_extend(pcb, last_unsent) &&
+        (TCPH_FLAGS(last_unsent->tcphdr) & (TCP_SYN | TCP_FIN | TCP_RST)) == 0) {
       /* no SYN/FIN/RST flag in the header, we can add the FIN flag */
       TCPH_SET_FLAG(last_unsent->tcphdr, TCP_FIN);
       tcp_set_flags(pcb, TF_FIN);
@@ -1344,6 +1360,24 @@ tcp_output_tail(const struct tcp_pcb *pcb)
   return useg;
 }
 
+#if LWIP_TCP_SACK_IN
+/* During classic timeout recovery the congestion window applies to
+ * retries already sent. Only SACKed bytes before the next retry can
+ * extend its sequence-space allowance, never past the peer window. */
+static u32_t
+tcp_output_rto_window(const struct tcp_pcb *pcb, const struct tcp_seg *seg, u32_t wnd)
+{
+  const struct tcp_seg *s;
+  u32_t next = lwip_ntohl(seg->tcphdr->seqno);
+  for (s = pcb->unacked; s && TCP_SEQ_LT(lwip_ntohl(s->tcphdr->seqno), next); s = s->next) {
+    if (tcp_seg_sacked(s)) {
+      wnd += LWIP_MIN((u32_t)TCP_TCPLEN(s), pcb->snd_wnd - wnd);
+    }
+  }
+  return wnd;
+}
+#endif
+
 /**
  * @ingroup tcp_raw
  * Send eligible segments. Paced data may remain queued until its deadline.
@@ -1444,8 +1478,13 @@ tcp_output(struct tcp_pcb *pcb)
                  lwip_ntohl(seg->tcphdr->seqno), pcb->lastack));
   }
 
+#if LWIP_TCP_SACK_IN
+  if ((pcb->flags & TF_RTO) && pcb->rack_sacked_bytes && !tcp_cc_active(pcb) && !tcp_rack_in_recovery(pcb)) {
+    wnd = tcp_output_rto_window(pcb, seg, wnd);
+  }
+#endif
   /* Handle the current segment not fitting within the window */
-  if (!TCP_SENDABLE(pcb, seg, wnd)) {
+  if (!tcp_seg_sacked(seg) && !TCP_SENDABLE(pcb, seg, wnd)) {
     /* We need to start the persistent timer when the next unsent segment does not fit
      * within the remaining (could be 0) send window and RTO timer is not running (we
      * have no in-flight data). If window is still too small after persist timer fires,
@@ -1467,18 +1506,34 @@ tcp_output(struct tcp_pcb *pcb)
   pcb->persist_backoff = 0;
 
   /* data available and window allows it to be sent? */
-  while (seg != NULL && TCP_SENDABLE(pcb, seg, wnd)) {
+  while (seg != NULL) {
+#if LWIP_TCP_SACK_IN
+    /* A peer can SACK the original while it waits on unsent for a
+     * retry. Keep it in sequence order until the cumulative ACK, without
+     * sending, charging credit, updating send history or clearing ACKs. */
+    if (tcp_seg_sacked(seg)) {
+      if (pcb->flags & TF_RTO) {
+        wnd += LWIP_MIN((u32_t)TCP_TCPLEN(seg), pcb->snd_wnd - wnd);
+      }
+      goto move_to_unacked;
+    }
+#endif
+    if (!TCP_SENDABLE(pcb, seg, wnd)) {
+      break;
+    }
     LWIP_ASSERT("RST not expected here!",
                 (TCPH_FLAGS(seg->tcphdr) & TCP_RST) == 0);
     /* Stop sending if the nagle algorithm would prevent it
      * Don't stop:
      * - if tcp_write had a memory error before (prevent delayed ACK timeout) or
+     * - for a full-sized timeout retry whose payload excludes TCP timestamps
      * - if FIN was already enqueued for this PCB (SYN is always alone in a segment -
      *   either seg->next != NULL or pcb->unacked == NULL;
      *   RST is no sent using tcp_write/tcp_output.
      */
-    if ((tcp_do_output_nagle(pcb) == 0) &&
-        ((pcb->flags & (TF_NAGLEMEMERR | TF_FIN)) == 0)) {
+    if ((tcp_do_output_nagle(pcb) == 0) && ((pcb->flags & (TF_NAGLEMEMERR | TF_FIN)) == 0) &&
+        !((pcb->flags & TF_RTO) && seg->len >= tcp_mss(pcb) &&
+          TCP_SEQ_LT(lwip_ntohl(seg->tcphdr->seqno), pcb->snd_nxt))) {
       break;
     }
 #if TCP_CWND_DEBUG
@@ -1508,7 +1563,6 @@ tcp_output(struct tcp_pcb *pcb)
 #if TCP_OVERSIZE_DBGCHECK
     seg->oversize_left = 0;
 #endif /* TCP_OVERSIZE_DBGCHECK */
-    pcb->unsent = seg->next;
 #if !LWIP_TCP_ACK_BATCH
     if (pcb->state != SYN_SENT) {
       tcp_clear_flags(pcb, TF_ACK_DELAY | TF_ACK_NOW);
@@ -1518,6 +1572,10 @@ tcp_output(struct tcp_pcb *pcb)
     if (TCP_SEQ_LT(pcb->snd_nxt, snd_nxt)) {
       pcb->snd_nxt = snd_nxt;
     }
+#if LWIP_TCP_SACK_IN
+  move_to_unacked:
+#endif
+    pcb->unsent = seg->next;
     /* put segment on unacknowledged list if length > 0 */
     if (TCP_TCPLEN(seg) > 0) {
       seg->next = NULL;
@@ -1565,9 +1623,8 @@ tcp_output(struct tcp_pcb *pcb)
 
 output_done:
   tcp_clear_flags(pcb, TF_NAGLEMEMERR);
-#if LWIP_TCP_ACK_BATCH || LWIP_TCP_PACING
-  /* Nagle or pacing can hold a write behind unacknowledged data. If no segment
-     carried the required ACK, send just the ACK and leave the write queued. */
+#if LWIP_TCP_ACK_BATCH || LWIP_TCP_PACING || LWIP_TCP_SACK_IN
+  /* A held write or a SACKed retry cannot carry a required ACK. */
   if ((pcb->flags & TF_ACK_NOW) && (pcb->state != SYN_SENT)) {
     return tcp_send_empty_ack(pcb);
   }
@@ -1860,54 +1917,15 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
   return err;
 }
 
-/**
- * Requeue all unacked segments for retransmission
- *
- * Called by tcp_slowtmr() for slow retransmission.
- *
- * @param pcb the tcp_pcb for which to re-enqueue all unacked segments
- */
-err_t
-tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
+/* Merge the two ordered queues only after all busy checks succeed. */
+static void
+tcp_rexmit_rto_requeue(struct tcp_pcb *pcb, struct tcp_seg *tail)
 {
-  struct tcp_seg *seg;
-
-  LWIP_ASSERT_OWNER(pcb);
-  LWIP_ASSERT("tcp_rexmit_rto_prepare: invalid pcb", pcb != NULL);
-
-  if (pcb->unacked == NULL) {
-    return ERR_VAL;
-  }
-
-  /* Move all unacked segments to the unsent queue.
-     However, give up if any of the unacked pbufs are still referenced by the
-     netif driver due to deferred transmission. No point loading the link further
-     if it is struggling to flush its buffered writes. */
-  for (seg = pcb->unacked; seg->next != NULL; seg = seg->next) {
-    if (tcp_output_segment_busy(seg)) {
-      LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
-      return ERR_VAL;
-    }
-  }
-  if (tcp_output_segment_busy(seg)) {
-    LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
-    return ERR_VAL;
-  }
-#if LWIP_TCP_CC
-  if (tcp_cc_active(pcb)) {
-    tcp_cc_rto(pcb);
-  }
-#endif
-#if LWIP_TCP_SACK_IN
-  /* A failed busy check must leave the live scoreboard and probe intact. */
-  tcp_rack_timer_cancel(pcb);
-  tcp_rack_on_rto(pcb);
-#endif
   /* If fast retransmit requeues the oldest segment and output fails, it stays
      on unsent. Prepending unacked could put a later segment at the head,
      outside the one-MSS congestion window used after a timeout. */
   if ((pcb->unsent != NULL) &&
-      TCP_SEQ_LT(lwip_ntohl(pcb->unsent->tcphdr->seqno), lwip_ntohl(seg->tcphdr->seqno))) {
+      TCP_SEQ_LT(lwip_ntohl(pcb->unsent->tcphdr->seqno), lwip_ntohl(tail->tcphdr->seqno))) {
     struct tcp_seg *unacked = pcb->unacked;
     struct tcp_seg *unsent = pcb->unsent;
     struct tcp_seg **link = &pcb->unsent;
@@ -1926,22 +1944,69 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     *link = (unacked != NULL) ? unacked : unsent;
   } else {
     /* The queues already follow each other in sequence order. */
-    seg->next = pcb->unsent;
+    tail->next = pcb->unsent;
     pcb->unsent = pcb->unacked;
   }
 #if TCP_OVERSIZE
-  if (seg->next == NULL) {
+  if (tail->next == NULL) {
     /* The new unsent tail has already been sent and has no usable oversize. */
     pcb->unsent_oversize = 0;
   }
 #endif /* TCP_OVERSIZE */
   /* unacked queue is now empty */
   pcb->unacked = NULL;
+}
+
+/**
+ * Requeue all unacked segments for retransmission
+ *
+ * Called by tcp_slowtmr() for slow retransmission.
+ *
+ * @param pcb the tcp_pcb for which to re-enqueue all unacked segments
+ */
+err_t
+tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
+{
+  struct tcp_seg *seg, *tail = NULL;
+
+  LWIP_ASSERT_OWNER(pcb);
+  LWIP_ASSERT("tcp_rexmit_rto_prepare: invalid pcb", pcb != NULL);
+
+  /* A refused retry may leave the entire old flight on unsent. It
+   * still needs normal timeout processing, including scoreboard reset. */
+  if (pcb->unacked == NULL &&
+      (pcb->unsent == NULL || TCP_SEQ_GEQ(lwip_ntohl(pcb->unsent->tcphdr->seqno), pcb->snd_nxt))) {
+    return ERR_VAL;
+  }
+
+  /* Keep the live queues and recovery state intact if the driver
+   * still holds any of the buffers that would be requeued. */
+  for (seg = pcb->unacked; seg != NULL; seg = seg->next) {
+    if (tcp_output_segment_busy(seg)) {
+      LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
+      return ERR_VAL;
+    }
+    tail = seg;
+  }
+#if LWIP_TCP_CC
+  if (tcp_cc_active(pcb)) {
+    tcp_cc_rto(pcb);
+  }
+#endif
+#if LWIP_TCP_SACK_IN
+  /* A failed busy check must leave the live scoreboard and probe intact. */
+  tcp_rack_timer_cancel(pcb);
+  tcp_rack_on_rto(pcb);
+#endif
+  if (tail != NULL) {
+    tcp_rexmit_rto_requeue(pcb, tail);
+  }
 
   /* Mark RTO in-progress */
   tcp_set_flags(pcb, TF_RTO);
-  /* Record the next byte following retransmit */
-  pcb->rto_end = lwip_ntohl(seg->tcphdr->seqno) + TCP_TCPLEN(seg);
+  /* The last retry on unacked may precede the rest of the original
+   * flight on unsent. Recovery covers all bytes sent before this RTO. */
+  pcb->rto_end = pcb->snd_nxt;
   /* Don't take any RTT measurements after retransmitting. */
   pcb->rttest = 0;
 

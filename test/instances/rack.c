@@ -1174,6 +1174,127 @@ invalid_ranges(void)
   stop(f);
 }
 
+static void
+timeout_first_retry(struct fixture *f, u32_t base)
+{
+  f->outputs = 0;
+  test_advance(1000);
+  tcp_poll(f->pcb, NULL, 4);
+  f->pcb->rtime = (s16_t)(f->pcb->rto - 1);
+  tcp_slowtmr();
+  CHECK((f->pcb->flags & TF_RTO) && f->outputs == 1 && f->sent[0].seq == base);
+  CHECK(f->pcb->unacked && f->pcb->unsent);
+}
+
+/* ACK 1 opens two segments of congestion credit. The next two holes
+ * straddle a SACK block, and the second block reaches the old send edge. */
+static void
+timeout_retries_only_holes(void)
+{
+  struct fixture *f = start(true);
+  f->pcb->lastack = f->pcb->snd_nxt = f->pcb->snd_lbb = f->pcb->snd_wl2 = UINT32_MAX - 4000U;
+  f->pcb->cwnd = (tcpwnd_size_t)(8U * f->pcb->mss);
+  const u32_t base = send_segments(f, 6);
+  const u32_t end = f->pcb->snd_nxt;
+  const u32_t blocks[] = { seg_start(f, base, 5), end, seg_start(f, base, 2), seg_start(f, base, 4) };
+  timeout_first_retry(f, base);
+  test_advance(rtt_ms);
+  ack(f, seg_start(f, base, 1), f->sent[0].sent_at, blocks, 2);
+  CHECK(f->pcb->rack_sacked_out == 3 && f->pcb->rack_sacked_bytes == 3U * f->seglen);
+  CHECK(f->outputs == 3 && f->sent[1].seq == seg_start(f, base, 1) &&
+        f->sent[2].seq == seg_start(f, base, 4));
+  CHECK(!f->pcb->unsent && f->pcb->snd_nxt == end);
+  const struct tcp_seg *s = f->pcb->unacked;
+  for (unsigned i = 1; i < 6; ++i) {
+    CHECK(s && lwip_ntohl(s->tcphdr->seqno) == seg_start(f, base, i));
+    CHECK(tcp_seg_sacked(s) == (i != 1 && i != 4));
+#if LWIP_TCP_RACK
+    if (tcp_seg_sacked(s)) {
+      CHECK(s->rack_xmit_ms == f->origin && !(s->rack_flags & TCP_SEG_RETRANS));
+    }
+#endif
+    s = s->next;
+  }
+  CHECK(!s);
+  test_advance(rtt_ms);
+  ack(f, end, f->sent[2].sent_at, NULL, 0);
+  CHECK(!f->pcb->rack_sacked_out && !f->pcb->rack_sacked_bytes && !(f->pcb->flags & TF_RTO));
+  CHECK(!f->pcb->unacked && !f->pcb->unsent && !f->pcb->snd_queuelen);
+  stop(f);
+}
+
+static void
+timeout_sacked_tail_needs_ack(void)
+{
+  struct fixture *f = start(true);
+  const u32_t base = send_segments(f, 3);
+  const u32_t tail[] = { seg_start(f, base, 1), f->pcb->snd_nxt };
+  timeout_first_retry(f, base);
+  test_advance(rtt_ms);
+  /* No retry is needed for either queued segment. Neither can carry
+   * the pending ACK, so the stack must send it separately. */
+  tcp_set_flags(f->pcb, TF_ACK_NOW);
+  ack(f, base, 0, tail, 1);
+  CHECK(f->pcb->rack_sacked_out == 2 && !f->pcb->unsent);
+  CHECK(f->outputs == 2 && !f->sent[1].len && f->sent[1].flags == TCP_ACK);
+  CHECK(!(f->pcb->flags & TF_ACK_NOW));
+  stop(f);
+}
+
+static void
+timeout_sack_tail(struct fixture *f, u32_t base, u32_t tail, u32_t end)
+{
+  test_advance(rtt_ms);
+  f->peer_window = 0;
+  const u32_t blocks[] = { tail, end, tail + 1U, end, tail, end };
+  ack(f, seg_start(f, base, 1), f->sent[0].sent_at, blocks, 3);
+  CHECK(f->outputs == 1 && !f->pcb->unacked && f->pcb->persist_backoff);
+  CHECK(f->pcb->rack_sacked_out == 1 && f->pcb->rack_sacked_bytes == end - tail);
+}
+
+/* Preserve the transmitted extent of a short tail behind a gap. A new
+ * write or FIN can arrive on either side of the SACK for that tail. */
+static void
+timeout_new_tail(bool fin, bool sack_first)
+{
+  struct fixture *f = start(true);
+  const u8_t data[97] = { 0 };
+  f->pcb->cwnd = (tcpwnd_size_t)(6U * f->pcb->mss);
+  const u32_t base = send_segments(f, 3);
+  const u32_t tail = f->pcb->snd_nxt;
+  CHECK(tcp_write(f->pcb, data, sizeof(data), TCP_WRITE_FLAG_COPY) == ERR_OK);
+  CHECK(tcp_output(f->pcb) == ERR_OK && f->outputs == 4);
+  const u32_t end = f->pcb->snd_nxt;
+  timeout_first_retry(f, base);
+  if (sack_first) {
+    timeout_sack_tail(f, base, tail, end);
+  }
+  CHECK(f->pcb->unsent && f->pcb->unsent->next);
+  struct tcp_seg *s = f->pcb->unsent->next->next;
+  CHECK(s && tcp_seg_sacked(s) == sack_first && !s->next);
+  if (fin) {
+    CHECK(tcp_shutdown(f->pcb, 0, 1) == ERR_OK);
+  } else {
+    CHECK(tcp_write(f->pcb, data, sizeof(data), TCP_WRITE_FLAG_COPY) == ERR_OK);
+  }
+  if (!sack_first) {
+    timeout_sack_tail(f, base, tail, end);
+  }
+  CHECK(tcp_seg_sacked(s));
+  CHECK(s->len == sizeof(data) && !(TCPH_FLAGS(s->tcphdr) & TCP_FIN));
+  CHECK(s->next && !tcp_seg_sacked(s->next) && lwip_ntohl(s->next->tcphdr->seqno) == end);
+  /* The new tail is outside the transmitted range. */
+  const u32_t invalid[] = { end, f->pcb->snd_lbb };
+  ack(f, seg_start(f, base, 1), f->sent[0].sent_at, invalid, 1);
+  CHECK(f->outputs == 1 && f->pcb->rack_sacked_out == 1 && !tcp_seg_sacked(s->next));
+  f->peer_window = UINT16_MAX;
+  ack(f, end, f->sent[0].sent_at, NULL, 0);
+  CHECK(f->outputs == 2 && f->sent[1].seq == end);
+  CHECK(f->sent[1].len == (fin ? 0U : sizeof(data)) && !!(f->sent[1].flags & TCP_FIN) == fin);
+  CHECK(!f->pcb->rack_sacked_out && !f->pcb->rack_sacked_bytes && !f->pcb->unsent);
+  stop(f);
+}
+
 #if !LWIP_TCP_RACK
 /* A contradictory SACK at snd_una can arrive on the same ACK that moves
  * the head to unsent. None of the rejected marks may survive that move. */
@@ -1472,6 +1593,12 @@ test_sender(void)
   negotiation();
   scoreboard();
   invalid_ranges();
+  timeout_retries_only_holes();
+  timeout_sacked_tail_needs_ack();
+  timeout_new_tail(false, true);
+  timeout_new_tail(true, true);
+  timeout_new_tail(false, false);
+  timeout_new_tail(true, false);
   without_sack_keeps_fast_retransmit();
 #if LWIP_TCP_RACK
   first_delayed_ack_does_not_learn_reordering();

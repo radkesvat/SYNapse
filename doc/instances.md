@@ -82,7 +82,11 @@ Each option defaults to zero. The two SACK directions can be enabled independent
 
 ### Reading delivery reports
 
-The sender accepts a cumulative ACK between the oldest outstanding byte and the send edge, inclusive. A repeated ACK can report new ranges. A SACK marks entire retained send segments. The sender keeps their storage until a cumulative ACK covers them because the receiver may discard out-of-order data. If a cumulative ACK stops at a segment previously reported delivered, the sender discards the stale marks. Ordinary retransmission timeout recovery also clears the scoreboard.
+The sender accepts a cumulative ACK between the oldest outstanding byte and the send edge, inclusive. A repeated ACK can report new ranges. A SACK marks only whole segments that have already been sent. The sender keeps their storage until a cumulative ACK covers them because the receiver may discard out-of-order data. If a cumulative ACK stops at a segment previously reported delivered, the sender discards the stale marks.
+
+A retransmission timeout clears the old SACK marks and requeues the outstanding segments for retry. Following [RFC 6675 §5.1](https://www.rfc-editor.org/rfc/rfc6675.html#section-5.1), the sender uses fresh SACK reports immediately. It checks both `unacked` and the previously transmitted part of `unsent`. When output reaches a SACKed retry, it moves that segment back to `unacked` without sending a packet or spending congestion or pacing credit.
+
+With sender SACK active, new writes and FIN stay separate from a requeued tail beyond a gap. This preserves the original segment boundary even if the SACK arrives after the write. A further timeout clears the marks on both queues and sets the recovery boundary to the end of the entire transmitted range.
 
 RACK checks whether newer transmissions have arrived while older ones are still missing. It waits for the reordering allowance before declaring a loss. Retries stay on the unacknowledged queue. Only successful output consumes PRR credit and updates send history. With `LWIP_TCP_TIMESTAMPS=1`, negotiated timestamp echoes can identify a spurious first retry and restore the previous congestion window. Loss detection also works without wire timestamps. During recovery, SYNapse automatically excludes the connection from ACK batching.
 

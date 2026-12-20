@@ -806,6 +806,9 @@ START_TEST(test_tcp_rto_merge_send_queues)
   }
 
   /* Both queues are sorted, but their sequence ranges interleave. */
+  pcb.lastack = seqnos[0];
+  pcb.snd_nxt = seqnos[4];
+  pcb.snd_lbb = seqnos[5];
   pcb.unacked = &segments[1];
   segments[1].next = &segments[3];
   pcb.unsent = &segments[0];
