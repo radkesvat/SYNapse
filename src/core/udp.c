@@ -216,14 +216,27 @@ udp_input(struct pbuf *p, struct netif *inp)
     /* drop short packets */
     LWIP_DEBUGF(UDP_DEBUG,
                 ("udp_input: short UDP datagram (%"U16_F" bytes) discarded\n", p->tot_len));
-    UDP_STATS_INC(udp.lenerr);
-    UDP_STATS_INC(udp.drop);
-    MIB2_STATS_INC(mib2.udpinerrors);
-    pbuf_free(p);
-    goto end;
+    goto udp_lenerr;
   }
 
   udphdr = (struct udp_hdr *)p->payload;
+
+  /* Validate before demultiplexing. For UDP-Lite this field describes
+   * checksum coverage instead of the datagram length. */
+#if LWIP_UDPLITE
+  if (ip_current_header_proto() != IP_PROTO_UDPLITE)
+#endif /* LWIP_UDPLITE */
+  {
+    const u16_t udp_length = lwip_ntohs(udphdr->len);
+    if ((udp_length < UDP_HLEN) || (udp_length > p->tot_len)) {
+      LWIP_DEBUGF(UDP_DEBUG, ("udp_input: invalid UDP length %" U16_F " for %" U16_F " transport bytes\n",
+                              udp_length, p->tot_len));
+      goto udp_lenerr;
+    }
+    if (udp_length < p->tot_len) {
+      pbuf_realloc(p, udp_length);
+    }
+  }
 
   /* is broadcast packet ? */
   broadcast = ip_addr_isbroadcast(ip_current_dest_addr(), ip_current_netif());
@@ -433,6 +446,12 @@ udp_input(struct pbuf *p, struct netif *inp)
 end:
   PERF_STOP("udp_input");
   return;
+udp_lenerr:
+  UDP_STATS_INC(udp.lenerr);
+  UDP_STATS_INC(udp.drop);
+  MIB2_STATS_INC(mib2.udpinerrors);
+  pbuf_free(p);
+  goto end;
 #if CHECKSUM_CHECK_UDP
 chkerr:
   LWIP_DEBUGF(UDP_DEBUG | LWIP_DBG_LEVEL_SERIOUS,

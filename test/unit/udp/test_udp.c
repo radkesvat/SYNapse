@@ -208,6 +208,35 @@ test_udp_create_test_packet(u16_t length, u16_t port, u32_t dst_addr)
   return p;
 }
 
+START_TEST(test_udp_declared_length)
+{
+  const u16_t port = 12345;
+  const u16_t lengths[] = { 0, UDP_HLEN - 1, UDP_HLEN + 17, UDP_HLEN, UDP_HLEN + 5 };
+  struct test_udp_rxdata ctr = { 0 };
+  unsigned i;
+  LWIP_UNUSED_ARG(_i);
+  ctr.pcb = udp_new();
+  fail_unless(ctr.pcb != NULL);
+  fail_unless(udp_bind(ctr.pcb, &test_netif1.ip_addr, port) == ERR_OK);
+  udp_recv(ctr.pcb, test_recv, &ctr);
+
+  for (i = 0; i < LWIP_ARRAYSIZE(lengths); ++i) {
+    struct pbuf *p = test_udp_create_test_packet(16, port, test_ipaddr1.addr);
+    struct udp_hdr *header;
+    EXPECT_RET(p != NULL);
+    header = (struct udp_hdr *)((u8_t *)p->payload + IP_HLEN);
+    header->len = lwip_htons(lengths[i]);
+    fail_unless(ip4_input(p, &test_netif1) == ERR_OK);
+    if (i < 3) {
+      fail_unless(ctr.rx_cnt == 0);
+    }
+  }
+  /* Both valid datagrams have padding past their declared UDP length. */
+  fail_unless(ctr.rx_cnt == 2 && ctr.rx_bytes == 5);
+  udp_remove(ctr.pcb);
+}
+END_TEST
+
 /* bind 2 pcbs to specific netif IP and test which one gets broadcasts */
 START_TEST(test_udp_broadcast_rx_with_2_netifs)
 {
@@ -463,10 +492,7 @@ END_TEST
 Suite *
 udp_suite(void)
 {
-  testfunc tests[] = {
-    TESTFUNC(test_udp_new_remove),
-    TESTFUNC(test_udp_broadcast_rx_with_2_netifs),
-    TESTFUNC(test_udp_bind)
-  };
+  testfunc tests[] = { TESTFUNC(test_udp_new_remove), TESTFUNC(test_udp_declared_length),
+                       TESTFUNC(test_udp_broadcast_rx_with_2_netifs), TESTFUNC(test_udp_bind) };
   return create_suite("UDP", tests, sizeof(tests)/sizeof(testfunc), udp_setup, udp_teardown);
 }
