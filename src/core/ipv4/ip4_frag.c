@@ -105,10 +105,9 @@ PACK_STRUCT_END
 #  include "arch/epstruct.h"
 #endif
 
-#define IP_ADDRESSES_AND_ID_MATCH(iphdrA, iphdrB)  \
-  (ip4_addr_eq(&(iphdrA)->src, &(iphdrB)->src) && \
-   ip4_addr_eq(&(iphdrA)->dest, &(iphdrB)->dest) && \
-   IPH_ID(iphdrA) == IPH_ID(iphdrB)) ? 1 : 0
+#define IP_ADDRESSES_AND_ID_MATCH(iphdrA, iphdrB)                                                            \
+  (ip4_addr_eq(&(iphdrA)->src, &(iphdrB)->src) && ip4_addr_eq(&(iphdrA)->dest, &(iphdrB)->dest) &&           \
+   (IPH_PROTO(iphdrA) == IPH_PROTO(iphdrB)) && (IPH_ID(iphdrA) == IPH_ID(iphdrB)))
 
 /* global variables */
 static struct ip_reassdata *reassdatagrams;

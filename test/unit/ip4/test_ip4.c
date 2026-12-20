@@ -84,7 +84,7 @@ test_netif_remove(void)
 
 /* Helper functions */
 static void
-create_ip4_input_fragment(u16_t ip_id, u16_t start, u16_t len, int last)
+input_fragment(u16_t ip_id, u16_t start, u16_t len, int last, u8_t proto)
 {
   struct pbuf *p;
   struct netif *input_netif = netif_list; /* just use any netif */
@@ -97,6 +97,7 @@ create_ip4_input_fragment(u16_t ip_id, u16_t start, u16_t len, int last)
   if (p != NULL) {
     err_t err;
     struct ip_hdr *iphdr = (struct ip_hdr *)p->payload;
+    memset(p->payload, 0, p->len);
     IPH_VHL_SET(iphdr, 4, sizeof(struct ip_hdr) / 4);
     IPH_TOS_SET(iphdr, 0);
     IPH_LEN_SET(iphdr, lwip_htons(p->tot_len));
@@ -107,7 +108,7 @@ create_ip4_input_fragment(u16_t ip_id, u16_t start, u16_t len, int last)
       IPH_OFFSET_SET(iphdr, lwip_htons((start / 8) | IP_MF));
     }
     IPH_TTL_SET(iphdr, 5);
-    IPH_PROTO_SET(iphdr, IP_PROTO_UDP);
+    IPH_PROTO_SET(iphdr, proto);
     IPH_CHKSUM_SET(iphdr, 0);
     ip4_addr_copy(iphdr->src, *netif_ip4_addr(input_netif));
     iphdr->src.addr = lwip_htonl(lwip_htonl(iphdr->src.addr) + 1);
@@ -120,6 +121,12 @@ create_ip4_input_fragment(u16_t ip_id, u16_t start, u16_t len, int last)
     }
     fail_unless(err == ERR_OK);
   }
+}
+
+static void
+create_ip4_input_fragment(u16_t ip_id, u16_t start, u16_t len, int last)
+{
+  input_fragment(ip_id, start, len, last, IP_PROTO_UDP);
 }
 
 static err_t arpless_output(struct netif *netif, struct pbuf *p,
@@ -224,6 +231,22 @@ START_TEST(test_ip4_frag_last_flag)
     expected_off = (u16_t)(expected_off + frag_payload);
   }
   fail_unless(expected_off == payload_len);
+}
+END_TEST
+
+START_TEST(test_ip4_reass_protocol)
+{
+  const u16_t id = 129;
+  u32_t before = lwip_stats.mib2.ipreasmoks;
+  LWIP_UNUSED_ARG(_i);
+
+  /* Same endpoints and ID, but two distinct transport protocols. */
+  input_fragment(id, 0, 16, 0, IP_PROTO_UDP);
+  input_fragment(id, 16, 16, 1, IP_PROTO_ICMP);
+  fail_unless(lwip_stats.mib2.ipreasmoks == before);
+  input_fragment(id, 0, 16, 0, IP_PROTO_ICMP);
+  input_fragment(id, 16, 16, 1, IP_PROTO_UDP);
+  fail_unless(lwip_stats.mib2.ipreasmoks == before + 2);
 }
 END_TEST
 
@@ -399,6 +422,7 @@ ip4_suite(void)
     TESTFUNC(test_ip4_frag),
     TESTFUNC(test_ip4_frag_last_flag),
     TESTFUNC(test_ip4_reass),
+    TESTFUNC(test_ip4_reass_protocol),
     TESTFUNC(test_127_0_0_1),
     TESTFUNC(test_ip4addr_aton),
     TESTFUNC(test_ip4_icmp_replylen_short),
