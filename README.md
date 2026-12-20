@@ -10,6 +10,7 @@
   <a href="#firmware-integration">Firmware integration</a> ·
   <a href="#workers-and-ack-batches">Workers and ACK batches</a> ·
   <a href="#tcp-loss-recovery">Loss recovery</a> ·
+  <a href="#tcp-congestion-control">BBR</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#contributing">Contributing</a>
 </p>
@@ -95,6 +96,21 @@ These features work with a single stack or independent instances. All three defa
 Peers without SACK permission keep classic fast retransmit. With SACK, RACK uses a reordering allowance and limits recovery sends to the available credit and peer window. Negotiated TCP timestamps can help undo a spurious recovery.
 
 The [recovery guide](doc/instances.md#tcp-loss-recovery) covers memory, timing and fallback behavior. The [packet tests](test/instances/rack.c) run with the worker tests above.
+
+## TCP congestion control
+
+SYNapse supports **BBRv1** and **BBRv3** as optional TCP senders. Both estimate delivery rate and minimum RTT, pace data and control the amount in flight. You can use them with an ordinary TCP peer. Classic TCP remains the default.
+
+Enable either or both in `lwipopts.h` and rebuild the stack and all callers.
+
+```c
+#define LWIP_TCP_BBR  1
+#define LWIP_TCP_BBR3 1
+```
+
+Select a controller with `tcp_set_congestion_control(pcb, TCP_CC_BBR3)` before sending data, or set the `TCP_CONGESTION` socket option to `"bbr3"`. Listeners pass their choice to new connections. Set `TCP_DEFAULT_CC` to change the build default.
+
+See the [BBR guide](doc/bbr.md) for timer integration, memory costs, measurements and tests. A high-resolution clock and timely wakeups matter on fast links. The [Linux interoperability test](test/bbr) exercises both senders over a local link with controlled capacity, delay and loss.
 
 ## Performance
 
