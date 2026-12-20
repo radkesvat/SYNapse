@@ -752,6 +752,7 @@ ip4_frag(struct pbuf *p, struct netif *netif, const ip4_addr_t *dest)
   u16_t left, fragsize;
   u16_t ofo;
   int last;
+  err_t out_err = ERR_OK;
   u16_t poff = IP_HLEN;
   u16_t tmp;
   int mf_set;
@@ -870,7 +871,15 @@ ip4_frag(struct pbuf *p, struct netif *netif, const ip4_addr_t *dest)
     /* No need for separate header pbuf - we allowed room for it in rambuf
      * when allocated.
      */
-    netif->output(netif, rambuf, dest);
+    out_err = netif->output(netif, rambuf, dest);
+    if (out_err != ERR_OK) {
+      /* Earlier fragments cannot be retracted, but the rest of this datagram is
+         now guaranteed useless: stop, and report the failure upward. */
+      IPFRAG_STATS_INC(ip_frag.err);
+      pbuf_free(rambuf);
+      MIB2_STATS_INC(mib2.ipfragfails);
+      return out_err;
+    }
     IPFRAG_STATS_INC(ip_frag.xmit);
 
     /* Unfortunately we can't reuse rambuf - the hardware may still be

@@ -183,6 +183,33 @@ START_TEST(test_ip4_frag)
 }
 END_TEST
 
+static err_t
+refuse_second_fragment(struct netif *netif, struct pbuf *p, const ip4_addr_t *dest)
+{
+  LWIP_UNUSED_ARG(dest);
+  test_netif_linkoutput(netif, p);
+  return linkoutput_ctr == 2 ? ERR_IF : ERR_OK;
+}
+
+START_TEST(test_ip4_frag_output_error)
+{
+  struct pbuf *data = pbuf_alloc(PBUF_IP, 8000, PBUF_RAM);
+  ip_addr_t peer = IPADDR4_INIT_BYTES(192, 168, 0, 5);
+  err_t err;
+  LWIP_UNUSED_ARG(_i);
+
+  fail_unless(data != NULL);
+  test_netif_add();
+  linkoutput_ctr = 0;
+  test_netif.output = refuse_second_fragment;
+  err = ip4_output_if_src(data, &test_ipaddr, ip_2_ip4(&peer), 16, 0, IP_PROTO_UDP, &test_netif);
+  fail_unless(err == ERR_IF && linkoutput_ctr == 2);
+  fail_unless(data->ref == 1);
+  pbuf_free(data);
+  test_netif_remove();
+}
+END_TEST
+
 START_TEST(test_ip4_frag_last_flag)
 {
   /* MTU 576 -> max 8-byte aligned fragment payload is ((576 - 20) / 8) * 8 = 552.
@@ -420,6 +447,7 @@ ip4_suite(void)
 {
   testfunc tests[] = {
     TESTFUNC(test_ip4_frag),
+    TESTFUNC(test_ip4_frag_output_error),
     TESTFUNC(test_ip4_frag_last_flag),
     TESTFUNC(test_ip4_reass),
     TESTFUNC(test_ip4_reass_protocol),
