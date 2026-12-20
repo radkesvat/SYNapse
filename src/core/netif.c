@@ -57,6 +57,13 @@
 #include "lwip/ip_addr.h"
 #include "lwip/ip6_addr.h"
 #include "lwip/netif.h"
+#include "lwip/priv/instance.h"
+#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_NUM_NETIF_CLIENT_DATA
+#include "netif/bridgeif.h"
+#endif
+#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_IPV6 && LWIP_UDP
+#include "netif/zepif.h"
+#endif
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/udp.h"
 #include "lwip/priv/raw_priv.h"
@@ -105,6 +112,116 @@
 #define NETIF_LINK_CALLBACK(n)
 #endif /* LWIP_NETIF_LINK_CALLBACK */
 
+#if LWIP_MULTI_INSTANCE
+struct netif_state {
+  struct netif *list;
+  struct netif *fallback;
+#if LWIP_HAVE_LOOPIF
+  struct netif loop;
+#endif
+#if LWIP_NETIF_EXT_STATUS_CALLBACK
+  netif_ext_callback_t *callbacks;
+#endif
+#if LWIP_NUM_NETIF_CLIENT_DATA
+  u8_t client_id;
+#endif
+  u32_t last_generation;
+  u8_t adding;
+  u8_t number;
+};
+LWIP_INSTANCE_MODULE(netif, struct netif_state);
+#define NETIF_STATE LWIP_INSTANCE_STATE(netif, struct netif_state)
+#define netif_num (NETIF_STATE.number)
+#define netif_client_id (NETIF_STATE.client_id)
+#define ext_callback (NETIF_STATE.callbacks)
+#define loop_netif (NETIF_STATE.loop)
+
+struct netif **
+lwip_instance_netif_list(void)
+{
+  return &NETIF_STATE.list;
+}
+
+struct netif **
+lwip_instance_netif_default(void)
+{
+  return &NETIF_STATE.fallback;
+}
+
+static int
+netif_can_attach(struct netif *netif)
+{
+  struct netif_state *state = &NETIF_STATE;
+#if LWIP_SINGLE_NETIF
+  if (state->list != NULL) {
+    return 0;
+  }
+#else
+  struct netif *cursor;
+  unsigned count = 0;
+  NETIF_FOREACH(cursor)
+  {
+    if (cursor == netif || ++count >= 255) {
+      return 0;
+    }
+  }
+#endif
+  /* Reserve the last possible index and generation across driver init.
+   * Neither can be consumed by a nested add before publication. */
+  return netif->instance == NULL && !state->adding && state->last_generation != LWIP_UINT32_MAX &&
+         !lwip_instance_releasing();
+}
+
+int
+lwip_netif_binding_valid(u8_t index, u32_t generation)
+{
+  const struct netif *netif;
+  if (index == NETIF_NO_INDEX) {
+    return generation == 0;
+  }
+  netif = netif_get_by_index(index);
+  return netif != NULL && generation != 0 && netif->generation == generation && !netif->removing &&
+         !netif->reconciling;
+}
+
+err_t
+lwip_netif_bind(const struct netif *netif, u8_t *index, u32_t *generation)
+{
+  if (netif != NULL) {
+    u8_t idx = netif_get_index(netif);
+    if (netif->instance != lwip_instance_current()) {
+      return ERR_ARG;
+    }
+    if (!netif->generation || netif_get_by_index(idx) != netif || netif->removing || netif->reconciling ||
+        lwip_instance_releasing()) {
+      return ERR_IF;
+    }
+    *index = idx;
+    *generation = netif->generation;
+  } else {
+    *index = NETIF_NO_INDEX;
+    *generation = 0;
+  }
+  return ERR_OK;
+}
+
+/* Once an address change starts, all its callbacks must return before
+ * another change or removal can invalidate the object. */
+static int
+netif_operation_begin(struct netif *netif, u8_t operation)
+{
+  LWIP_ASSERT_OWNER(netif);
+  if (netif->removing || (netif->mutating & operation)) {
+    return 0;
+  }
+  netif->mutating |= operation;
+  return 1;
+}
+#define netif_operation_end(n, op) ((n)->mutating &= (u8_t) ~(op))
+
+#else
+#define netif_operation_begin(n, op) 1
+#define netif_operation_end(n, op)
 #if LWIP_NETIF_EXT_STATUS_CALLBACK
 static netif_ext_callback_t *ext_callback;
 #endif
@@ -114,15 +231,17 @@ struct netif *netif_list;
 #endif /* !LWIP_SINGLE_NETIF */
 struct netif *netif_default;
 
-#define netif_index_to_num(index)   ((index) - 1)
 static u8_t netif_num;
 
 #if LWIP_NUM_NETIF_CLIENT_DATA > 0
 static u8_t netif_client_id;
 #endif
 
+#endif
+#define netif_index_to_num(index) ((index) - 1)
 #define NETIF_REPORT_TYPE_IPV4  0x01
 #define NETIF_REPORT_TYPE_IPV6  0x02
+static void netif_set_down_internal(struct netif *netif);
 static void netif_issue_reports(struct netif *netif, u8_t report_type);
 
 #if LWIP_IPV6
@@ -140,8 +259,9 @@ static err_t netif_loop_output_ipv4(struct netif *netif, struct pbuf *p, const i
 static err_t netif_loop_output_ipv6(struct netif *netif, struct pbuf *p, const ip6_addr_t *addr);
 #endif
 
-
+#if !LWIP_MULTI_INSTANCE
 static struct netif loop_netif;
+#endif
 
 #if LWIP_TESTMODE
 struct netif* netif_get_loopif(void)
@@ -231,6 +351,7 @@ netif_input(struct pbuf *p, struct netif *inp)
 
   LWIP_ASSERT("netif_input: invalid pbuf", p != NULL);
   LWIP_ASSERT("netif_input: invalid netif", inp != NULL);
+  LWIP_ASSERT_OWNER(inp);
 
 #if LWIP_ETHERNET
   if (inp->flags & (NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET)) {
@@ -296,7 +417,7 @@ netif_add(struct netif *netif,
 
   LWIP_ASSERT_CORE_LOCKED();
 
-#if LWIP_SINGLE_NETIF
+#if LWIP_SINGLE_NETIF && !LWIP_MULTI_INSTANCE
   if (netif_default != NULL) {
     LWIP_ASSERT("single netif already set", 0);
     return NULL;
@@ -305,6 +426,18 @@ netif_add(struct netif *netif,
 
   LWIP_ERROR("netif_add: invalid netif", netif != NULL, return NULL);
   LWIP_ERROR("netif_add: No init function given", init != NULL, return NULL);
+#if LWIP_MULTI_INSTANCE
+  if (!netif_can_attach(netif)) {
+    return NULL;
+  }
+  NETIF_STATE.adding = 1;
+  netif->instance = lwip_instance_current();
+  netif->generation = 0;
+  netif->removing = netif->reconciling = netif->mutating = 0;
+#if LWIP_NETIF_REMOVE_CALLBACK
+  netif->remove_callback = NULL;
+#endif
+#endif
 
 #if LWIP_IPV4
   if (ipaddr == NULL) {
@@ -386,6 +519,10 @@ netif_add(struct netif *netif,
 
   /* call user specified initialization function for netif */
   if (init(netif) != ERR_OK) {
+#if LWIP_MULTI_INSTANCE
+    NETIF_STATE.adding = 0;
+    netif->instance = NULL;
+#endif
     return NULL;
   }
   LWIP_ASSERT("netif->hwaddr_len <= NETIF_MAX_HWADDR_LEN",
@@ -419,6 +556,7 @@ netif_add(struct netif *netif,
           break;
         }
       }
+      LWIP_UNUSED_ARG(num_netifs);
     } while (netif2 != NULL);
   }
   if (netif->num == 254) {
@@ -431,6 +569,13 @@ netif_add(struct netif *netif,
   netif->next = netif_list;
   netif_list = netif;
 #endif /* "LWIP_SINGLE_NETIF */
+#if LWIP_MULTI_INSTANCE
+#if LWIP_SINGLE_NETIF
+  netif_list = netif;
+#endif
+  netif->generation = ++NETIF_STATE.last_generation;
+  NETIF_STATE.adding = 0;
+#endif
   mib2_netif_added(netif);
 
 #if LWIP_IGMP
@@ -452,23 +597,46 @@ netif_add(struct netif *netif,
 #endif /* LWIP_IPV4 */
   LWIP_DEBUGF(NETIF_DEBUG, ("\n"));
 
-  netif_invoke_ext_callback(netif, LWIP_NSC_NETIF_ADDED, NULL);
+  if (netif_operation_begin(netif, LWIP_NETIF_ADDED)) {
+    netif_invoke_ext_callback(netif, LWIP_NSC_NETIF_ADDED, NULL);
+    netif_operation_end(netif, LWIP_NETIF_ADDED);
+  }
 
   return netif;
 }
 
 static void
-netif_do_ip_addr_changed(const ip_addr_t *old_addr, const ip_addr_t *new_addr)
+netif_do_ip_addr_changed(struct netif *netif, const ip_addr_t *old_addr, const ip_addr_t *new_addr)
 {
+#if LWIP_MULTI_INSTANCE
+  netif->reconciling = 1;
+#else
+  LWIP_UNUSED_ARG(netif);
+#endif
 #if LWIP_TCP
+#if LWIP_MULTI_INSTANCE
+  tcp_netif_ip_addr_changed(netif, old_addr, new_addr);
+#else
   tcp_netif_ip_addr_changed(old_addr, new_addr);
+#endif
 #endif /* LWIP_TCP */
 #if LWIP_UDP
+#if LWIP_MULTI_INSTANCE
+  udp_netif_ip_addr_changed(netif, old_addr, new_addr);
+#else
   udp_netif_ip_addr_changed(old_addr, new_addr);
+#endif
 #endif /* LWIP_UDP */
 #if LWIP_RAW
+#if LWIP_MULTI_INSTANCE
+  raw_netif_ip_addr_changed(netif, old_addr, new_addr);
+#else
   raw_netif_ip_addr_changed(old_addr, new_addr);
+#endif
 #endif /* LWIP_RAW */
+#if LWIP_MULTI_INSTANCE
+  netif->reconciling = 0;
+#endif
 }
 
 #if LWIP_IPV4
@@ -487,7 +655,7 @@ netif_do_set_ipaddr(struct netif *netif, const ip4_addr_t *ipaddr, ip_addr_t *ol
     ip_addr_copy(*old_addr, *netif_ip_addr4(netif));
 
     LWIP_DEBUGF(NETIF_DEBUG | LWIP_DBG_STATE, ("netif_set_ipaddr: netif address being changed\n"));
-    netif_do_ip_addr_changed(old_addr, &new_addr);
+    netif_do_ip_addr_changed(netif, old_addr, &new_addr);
 
 #if LWIP_ACD
     acd_netif_ip_addr_changed(netif, old_addr, &new_addr);
@@ -533,6 +701,9 @@ netif_set_ipaddr(struct netif *netif, const ip4_addr_t *ipaddr)
 
   LWIP_ASSERT_CORE_LOCKED();
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    return;
+  }
   if (netif_do_set_ipaddr(netif, ipaddr, &old_addr)) {
 #if LWIP_NETIF_EXT_STATUS_CALLBACK
     netif_ext_callback_args_t args;
@@ -540,6 +711,7 @@ netif_set_ipaddr(struct netif *netif, const ip4_addr_t *ipaddr)
     netif_invoke_ext_callback(netif, LWIP_NSC_IPV4_ADDRESS_CHANGED, &args);
 #endif
   }
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
 }
 
 static int
@@ -597,6 +769,9 @@ netif_set_netmask(struct netif *netif, const ip4_addr_t *netmask)
     netmask = IP4_ADDR_ANY4;
   }
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    return;
+  }
   if (netif_do_set_netmask(netif, netmask, old_nm)) {
 #if LWIP_NETIF_EXT_STATUS_CALLBACK
     netif_ext_callback_args_t args;
@@ -604,6 +779,7 @@ netif_set_netmask(struct netif *netif, const ip4_addr_t *netmask)
     netif_invoke_ext_callback(netif, LWIP_NSC_IPV4_NETMASK_CHANGED, &args);
 #endif
   }
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
 }
 
 static int
@@ -658,6 +834,9 @@ netif_set_gw(struct netif *netif, const ip4_addr_t *gw)
     gw = IP4_ADDR_ANY4;
   }
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    return;
+  }
   if (netif_do_set_gw(netif, gw, old_gw)) {
 #if LWIP_NETIF_EXT_STATUS_CALLBACK
     netif_ext_callback_args_t args;
@@ -665,6 +844,7 @@ netif_set_gw(struct netif *netif, const ip4_addr_t *gw)
     netif_invoke_ext_callback(netif, LWIP_NSC_IPV4_GATEWAY_CHANGED, &args);
 #endif
   }
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
 }
 
 /**
@@ -697,6 +877,9 @@ netif_set_addr(struct netif *netif, const ip4_addr_t *ipaddr, const ip4_addr_t *
 
   LWIP_ASSERT_CORE_LOCKED();
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    return;
+  }
   /* Don't propagate NULL pointer (IPv4 ANY) to subsequent functions */
   if (ipaddr == NULL) {
     ipaddr = IP4_ADDR_ANY4;
@@ -753,17 +936,38 @@ netif_set_addr(struct netif *netif, const ip4_addr_t *ipaddr, const ip4_addr_t *
     netif_invoke_ext_callback(netif, change_reason, &cb_args);
   }
 #endif
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
 }
 #endif /* LWIP_IPV4*/
 
-/**
- * @ingroup netif
- * Remove a network interface from the list of lwIP netifs.
- *
- * @param netif the network interface to remove
- */
+#if LWIP_MULTI_INSTANCE
+/* DHCP and optional drivers must let go of their UDP PCBs before
+ * instance destruction sweeps the remaining application sockets. */
 void
-netif_remove(struct netif *netif)
+lwip_netif_cleanup(struct netif *netif)
+{
+  LWIP_ASSERT_OWNER(netif);
+  netif->mutating |= LWIP_NETIF_CLEANUP;
+#if LWIP_DHCP
+  dhcp_release_and_stop(netif);
+  dhcp_cleanup(netif);
+#endif
+#if LWIP_AUTOIP
+  autoip_cleanup(netif);
+#endif
+#if LWIP_IPV6_DHCP6
+  dhcp6_disable(netif);
+  dhcp6_cleanup(netif);
+#endif
+#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_IPV6 && LWIP_UDP
+  zepif_cleanup(netif);
+#endif
+  netif->mutating &= (u8_t)~LWIP_NETIF_CLEANUP;
+}
+#endif
+
+static err_t
+netif_remove_internal(struct netif *netif)
 {
 #if LWIP_IPV6
   int i;
@@ -772,14 +976,47 @@ netif_remove(struct netif *netif)
   LWIP_ASSERT_CORE_LOCKED();
 
   if (netif == NULL) {
-    return;
+    return ERR_ARG;
   }
 
+#if LWIP_MULTI_INSTANCE
+  if ((netif->instance != lwip_instance_current()) || (netif_get_by_index(netif_get_index(netif)) != netif)) {
+    return ERR_ARG;
+  }
+  if (netif->removing || netif->mutating || netif->reconciling) {
+    return ERR_INPROGRESS;
+  }
+  /* A listener or datagram PCB has no error callback to invalidate an
+   * application's retained pointer. Preflight before invoking any callback. */
+#if LWIP_TCP
+  if (!tcp_netif_can_remove(netif)) {
+    return ERR_USE;
+  }
+#endif
+#if LWIP_UDP
+  if (!udp_netif_can_remove(netif)) {
+    return ERR_USE;
+  }
+#endif
+#if LWIP_RAW
+  if (!raw_netif_can_remove(netif)) {
+    return ERR_USE;
+  }
+#endif
+  netif->removing = 1;
+#endif
   netif_invoke_ext_callback(netif, LWIP_NSC_NETIF_REMOVED, NULL);
+
+#if LWIP_MULTI_INSTANCE
+  lwip_netif_cleanup(netif);
+#if LWIP_TCP
+  tcp_netif_removed(netif);
+#endif
+#endif
 
 #if LWIP_IPV4
   if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {
-    netif_do_ip_addr_changed(netif_ip_addr4(netif), NULL);
+    netif_do_ip_addr_changed(netif, netif_ip_addr4(netif), NULL);
   }
 
 #if LWIP_IGMP
@@ -793,7 +1030,7 @@ netif_remove(struct netif *netif)
 #if LWIP_IPV6
   for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
     if (ip6_addr_isvalid(netif_ip6_addr_state(netif, i))) {
-      netif_do_ip_addr_changed(netif_ip_addr6(netif, i), NULL);
+      netif_do_ip_addr_changed(netif, netif_ip_addr6(netif, i), NULL);
     }
   }
 #if LWIP_IPV6_MLD
@@ -803,12 +1040,27 @@ netif_remove(struct netif *netif)
 #endif /* LWIP_IPV6 */
   if (netif_is_up(netif)) {
     /* set netif down before removing (call callback function) */
-    netif_set_down(netif);
+    netif_set_down_internal(netif);
+#if LWIP_MULTI_INSTANCE
+  } else {
+#if LWIP_IPV4 && LWIP_ARP
+    etharp_cleanup_netif(netif);
+#endif
+#if LWIP_IPV6
+    nd6_cleanup_netif(netif);
+#endif
+#endif
   }
 
+#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_NUM_NETIF_CLIENT_DATA
+  bridgeif_cleanup(netif);
+#endif
   mib2_remove_ip4(netif);
 
   /* this netif is default? */
+#if LWIP_SINGLE_NETIF && LWIP_MULTI_INSTANCE
+  netif_list = NULL;
+#endif
   if (netif_default == netif) {
     /* reset default netif */
     netif_set_default(NULL);
@@ -827,10 +1079,25 @@ netif_remove(struct netif *netif)
       }
     }
     if (tmp_netif == NULL) {
-      return; /* netif is not on the list */
+      return ERR_ARG; /* netif is not on the list */
     }
   }
 #endif /* !LWIP_SINGLE_NETIF */
+#if LWIP_MULTI_INSTANCE
+#if ENABLE_LOOPBACK
+  if (netif->loop_first != NULL) {
+    struct pbuf *queued = netif->loop_first;
+    netif->loop_first = netif->loop_last = NULL;
+#if LWIP_LOOPBACK_MAX_PBUFS
+    netif->loop_cnt_current = 0;
+#endif
+    pbuf_free(queued);
+  }
+#endif
+  /* The remove callback may free the allocation containing this netif. */
+  netif->instance = NULL;
+  netif->generation = 0;
+#endif
   mib2_netif_removed(netif);
 #if LWIP_NETIF_REMOVE_CALLBACK
   if (netif->remove_callback) {
@@ -838,6 +1105,33 @@ netif_remove(struct netif *netif)
   }
 #endif /* LWIP_NETIF_REMOVE_CALLBACK */
   LWIP_DEBUGF( NETIF_DEBUG, ("netif_remove: removed netif\n") );
+  return ERR_OK;
+}
+
+#if LWIP_MULTI_INSTANCE
+err_t
+netif_remove_checked(struct netif *netif)
+{
+  return netif_remove_internal(netif);
+}
+#endif
+
+/**
+ * @ingroup netif
+ * Remove a network interface from the list of lwIP netifs.
+ *
+ * @param netif the network interface to remove
+ */
+void
+netif_remove(struct netif *netif)
+{
+  err_t err = netif_remove_internal(netif);
+#if LWIP_MULTI_INSTANCE
+  if (err == ERR_USE) {
+    LWIP_PLATFORM_ASSERT("close exact listeners and datagram PCBs before netif_remove");
+  }
+#endif
+  LWIP_UNUSED_ARG(err);
 }
 
 /**
@@ -851,6 +1145,12 @@ void
 netif_set_default(struct netif *netif)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
+#if LWIP_MULTI_INSTANCE
+  if (netif && (!netif->generation || netif->removing)) {
+    return;
+  }
+#endif
 
   if (netif == NULL) {
     /* remove default route */
@@ -873,8 +1173,12 @@ void
 netif_set_up(struct netif *netif)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   LWIP_ERROR("netif_set_up: invalid netif", netif != NULL, return);
+  if (!netif_operation_begin(netif, LWIP_NETIF_STATUS)) {
+    return;
+  }
 
   if (!(netif->flags & NETIF_FLAG_UP)) {
     netif_set_flags(netif, NETIF_FLAG_UP);
@@ -896,6 +1200,7 @@ netif_set_up(struct netif *netif)
     nd6_restart_netif(netif);
 #endif /* LWIP_IPV6 */
   }
+  netif_operation_end(netif, LWIP_NETIF_STATUS);
 }
 
 /** Send ARP/IGMP/MLD/RS events, e.g. on link-up/netif-up or addr-change
@@ -951,8 +1256,18 @@ void
 netif_set_down(struct netif *netif)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   LWIP_ERROR("netif_set_down: invalid netif", netif != NULL, return);
+  if (netif_operation_begin(netif, LWIP_NETIF_STATUS)) {
+    netif_set_down_internal(netif);
+    netif_operation_end(netif, LWIP_NETIF_STATUS);
+  }
+}
+
+static void
+netif_set_down_internal(struct netif *netif)
+{
 
   if (netif->flags & NETIF_FLAG_UP) {
 #if LWIP_NETIF_EXT_STATUS_CALLBACK
@@ -989,6 +1304,7 @@ void
 netif_set_status_callback(struct netif *netif, netif_status_callback_fn status_callback)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   if (netif) {
     netif->status_callback = status_callback;
@@ -1005,6 +1321,7 @@ void
 netif_set_remove_callback(struct netif *netif, netif_status_callback_fn remove_callback)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   if (netif) {
     netif->remove_callback = remove_callback;
@@ -1020,8 +1337,12 @@ void
 netif_set_link_up(struct netif *netif)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   LWIP_ERROR("netif_set_link_up: invalid netif", netif != NULL, return);
+  if (!netif_operation_begin(netif, LWIP_NETIF_LINK)) {
+    return;
+  }
 
   if (!(netif->flags & NETIF_FLAG_LINK_UP)) {
     netif_set_flags(netif, NETIF_FLAG_LINK_UP);
@@ -1048,6 +1369,7 @@ netif_set_link_up(struct netif *netif)
     }
 #endif
   }
+  netif_operation_end(netif, LWIP_NETIF_LINK);
 }
 
 /**
@@ -1058,8 +1380,12 @@ void
 netif_set_link_down(struct netif *netif)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   LWIP_ERROR("netif_set_link_down: invalid netif", netif != NULL, return);
+  if (!netif_operation_begin(netif, LWIP_NETIF_LINK)) {
+    return;
+  }
 
   if (netif->flags & NETIF_FLAG_LINK_UP) {
     netif_clear_flags(netif, NETIF_FLAG_LINK_UP);
@@ -1085,6 +1411,7 @@ netif_set_link_down(struct netif *netif)
     }
 #endif
   }
+  netif_operation_end(netif, LWIP_NETIF_LINK);
 }
 
 #if LWIP_NETIF_LINK_CALLBACK
@@ -1096,6 +1423,7 @@ void
 netif_set_link_callback(struct netif *netif, netif_status_callback_fn link_callback)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   if (netif) {
     netif->link_callback = link_callback;
@@ -1151,6 +1479,7 @@ netif_loop_output(struct netif *netif, struct pbuf *p)
 #endif /* LWIP_NETIF_LOOPBACK_MULTITHREADING */
   SYS_ARCH_DECL_PROTECT(lev);
 
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif_loop_output: invalid netif", netif != NULL);
   LWIP_ASSERT("netif_loop_output: invalid pbuf", p != NULL);
 
@@ -1252,15 +1581,8 @@ netif_loop_output_ipv6(struct netif *netif, struct pbuf *p, const ip6_addr_t *ad
 #endif /* LWIP_IPV6 */
 #endif /* LWIP_HAVE_LOOPIF */
 
-
-/**
- * Call netif_poll() in the main loop of your application. This is to prevent
- * reentering non-reentrant functions like tcp_input(). Packets passed to
- * netif_loop_output() are put on a list that is passed to netif->input() by
- * netif_poll().
- */
-void
-netif_poll(struct netif *netif)
+static void
+netif_poll_internal(struct netif *netif, unsigned *remaining)
 {
   /* If we have a loopif, SNMP counters are adjusted for it,
    * if not they are adjusted for 'netif'. */
@@ -1274,6 +1596,9 @@ netif_poll(struct netif *netif)
   SYS_ARCH_DECL_PROTECT(lev);
 
   LWIP_ASSERT("netif_poll: invalid netif", netif != NULL);
+  if (!netif_operation_begin(netif, LWIP_NETIF_INPUT)) {
+    return;
+  }
 
   /* Get a packet from the list. With SYS_LIGHTWEIGHT_PROT=1, this is protected */
   SYS_ARCH_PROTECT(lev);
@@ -1283,6 +1608,12 @@ netif_poll(struct netif *netif)
     u8_t clen = 1;
 #endif /* LWIP_LOOPBACK_MAX_PBUFS */
 
+    if (remaining != NULL) {
+      if (*remaining == 0) {
+        break;
+      }
+      --*remaining;
+    }
     in = in_end = netif->loop_first;
     while (in_end->len != in_end->tot_len) {
       LWIP_ASSERT("bogus pbuf: len != tot_len but next == NULL!", in_end->next != NULL);
@@ -1323,7 +1654,47 @@ netif_poll(struct netif *netif)
     SYS_ARCH_PROTECT(lev);
   }
   SYS_ARCH_UNPROTECT(lev);
+  netif_operation_end(netif, LWIP_NETIF_INPUT);
 }
+
+/**
+ * Call netif_poll() in the main loop of your application. This is to prevent
+ * reentering non-reentrant functions like tcp_input(). Packets passed to
+ * netif_loop_output() are put on a list that is passed to netif->input() by
+ * netif_poll().
+ */
+void
+netif_poll(struct netif *netif)
+{
+#if LWIP_MULTI_INSTANCE
+  if (!lwip_instance_dispatch_begin()) {
+    return;
+  }
+#endif
+  netif_poll_internal(netif, NULL);
+#if LWIP_MULTI_INSTANCE
+  lwip_instance_dispatch_end();
+#endif
+}
+
+#if LWIP_MULTI_INSTANCE
+unsigned
+lwip_loopback_poll(unsigned budget)
+{
+  struct netif *netif;
+  unsigned remaining = budget;
+  NETIF_FOREACH(netif)
+  {
+    if (netif->loop_first != NULL) {
+      netif_poll_internal(netif, &remaining);
+      if (!remaining) {
+        return budget;
+      }
+    }
+  }
+  return budget - remaining;
+}
+#endif
 
 #if !LWIP_NETIF_LOOPBACK_MULTITHREADING
 /**
@@ -1406,6 +1777,9 @@ netif_ip6_addr_set_parts(struct netif *netif, s8_t addr_idx, u32_t i0, u32_t i1,
   LWIP_ASSERT("netif != NULL", netif != NULL);
   LWIP_ASSERT("invalid index", addr_idx < LWIP_IPV6_NUM_ADDRESSES);
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    return;
+  }
   ip6_addr_copy(*ip_2_ip6(&old_addr), *netif_ip6_addr(netif, addr_idx));
   IP_SET_TYPE_VAL(old_addr, IPADDR_TYPE_V6);
 
@@ -1418,7 +1792,7 @@ netif_ip6_addr_set_parts(struct netif *netif, s8_t addr_idx, u32_t i0, u32_t i1,
     ip6_addr_assign_zone(ip_2_ip6(&new_ipaddr), IP6_UNICAST, netif);
 
     if (ip6_addr_isvalid(netif_ip6_addr_state(netif, addr_idx))) {
-      netif_do_ip_addr_changed(netif_ip_addr6(netif, addr_idx), &new_ipaddr);
+      netif_do_ip_addr_changed(netif, netif_ip_addr6(netif, addr_idx), &new_ipaddr);
     }
     /* @todo: remove/re-add mib2 ip6 entries? */
 
@@ -1442,20 +1816,11 @@ netif_ip6_addr_set_parts(struct netif *netif, s8_t addr_idx, u32_t i0, u32_t i1,
   LWIP_DEBUGF(NETIF_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("netif: IPv6 address %d of interface %c%c set to %s/0x%"X8_F"\n",
               addr_idx, netif->name[0], netif->name[1], ip6addr_ntoa(netif_ip6_addr(netif, addr_idx)),
               netif_ip6_addr_state(netif, addr_idx)));
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
 }
 
-/**
- * @ingroup netif_ip6
- * Change the state of an IPv6 address of a network interface
- * (INVALID, TEMPTATIVE, PREFERRED, DEPRECATED, where TEMPTATIVE
- * includes the number of checks done, see ip6_addr.h)
- *
- * @param netif the network interface to change
- * @param addr_idx index of the IPv6 address
- * @param state the new IPv6 address state
- */
-void
-netif_ip6_addr_set_state(struct netif *netif, s8_t addr_idx, u8_t state)
+static void
+netif_ip6_addr_set_state_internal(struct netif *netif, s8_t addr_idx, u8_t state)
 {
   u8_t old_state;
   LWIP_ASSERT_CORE_LOCKED();
@@ -1478,7 +1843,7 @@ netif_ip6_addr_set_state(struct netif *netif, s8_t addr_idx, u8_t state)
 
     if (old_valid && !new_valid) {
       /* address about to be removed by setting invalid */
-      netif_do_ip_addr_changed(netif_ip_addr6(netif, addr_idx), NULL);
+      netif_do_ip_addr_changed(netif, netif_ip_addr6(netif, addr_idx), NULL);
       /* @todo: remove mib2 ip6 entries? */
     }
     netif->ip6_addr_state[addr_idx] = state;
@@ -1512,6 +1877,27 @@ netif_ip6_addr_set_state(struct netif *netif, s8_t addr_idx, u8_t state)
 }
 
 /**
+ * @ingroup netif_ip6
+ * Change the state of an IPv6 address of a network interface
+ * (INVALID, TEMPTATIVE, PREFERRED, DEPRECATED, where TEMPTATIVE
+ * includes the number of checks done, see ip6_addr.h)
+ *
+ * @param netif the network interface to change
+ * @param addr_idx index of the IPv6 address
+ * @param state the new IPv6 address state
+ */
+void
+netif_ip6_addr_set_state(struct netif *netif, s8_t addr_idx, u8_t state)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT("netif != NULL", netif != NULL);
+  if (netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    netif_ip6_addr_set_state_internal(netif, addr_idx, state);
+    netif_operation_end(netif, LWIP_NETIF_ADDRESS);
+  }
+}
+
+/**
  * Checks if a specific local address is present on the netif and returns its
  * index. Depending on its state, it may or may not be assigned to the
  * interface (as per RFC terminology).
@@ -1531,6 +1917,7 @@ netif_get_ip6_addr_match(struct netif *netif, const ip6_addr_t *ip6addr)
   s8_t i;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   LWIP_ASSERT("netif_get_ip6_addr_match: invalid netif", netif != NULL);
   LWIP_ASSERT("netif_get_ip6_addr_match: invalid ip6addr", ip6addr != NULL);
@@ -1567,6 +1954,9 @@ netif_create_ip6_linklocal_address(struct netif *netif, u8_t from_mac_48bit)
 
   LWIP_ASSERT("netif_create_ip6_linklocal_address: invalid netif", netif != NULL);
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    return;
+  }
   /* Link-local prefix. */
   ip_2_ip6(&netif->ip6_addr[0])->addr[0] = PP_HTONL(0xfe800000ul);
   ip_2_ip6(&netif->ip6_addr[0])->addr[1] = 0;
@@ -1609,11 +1999,12 @@ netif_create_ip6_linklocal_address(struct netif *netif, u8_t from_mac_48bit)
   /* Set address state. */
 #if LWIP_IPV6_DUP_DETECT_ATTEMPTS
   /* Will perform duplicate address detection (DAD). */
-  netif_ip6_addr_set_state(netif, 0, IP6_ADDR_TENTATIVE);
+  netif_ip6_addr_set_state_internal(netif, 0, IP6_ADDR_TENTATIVE);
 #else
   /* Consider address valid. */
-  netif_ip6_addr_set_state(netif, 0, IP6_ADDR_PREFERRED);
+  netif_ip6_addr_set_state_internal(netif, 0, IP6_ADDR_PREFERRED);
 #endif /* LWIP_IPV6_AUTOCONFIG */
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
 }
 
 /**
@@ -1636,12 +2027,19 @@ netif_add_ip6_address(struct netif *netif, const ip6_addr_t *ip6addr, s8_t *chos
   LWIP_ASSERT("netif_add_ip6_address: invalid netif", netif != NULL);
   LWIP_ASSERT("netif_add_ip6_address: invalid ip6addr", ip6addr != NULL);
 
+  if (!netif_operation_begin(netif, LWIP_NETIF_ADDRESS)) {
+    if (chosen_idx != NULL) {
+      *chosen_idx = -1;
+    }
+    return ERR_IF;
+  }
   i = netif_get_ip6_addr_match(netif, ip6addr);
   if (i >= 0) {
     /* Address already added */
     if (chosen_idx != NULL) {
       *chosen_idx = i;
     }
+    netif_operation_end(netif, LWIP_NETIF_ADDRESS);
     return ERR_OK;
   }
 
@@ -1650,10 +2048,11 @@ netif_add_ip6_address(struct netif *netif, const ip6_addr_t *ip6addr, s8_t *chos
     if (ip6_addr_isinvalid(netif_ip6_addr_state(netif, i))) {
       ip_addr_copy_from_ip6(netif->ip6_addr[i], *ip6addr);
       ip6_addr_assign_zone(ip_2_ip6(&netif->ip6_addr[i]), IP6_UNICAST, netif);
-      netif_ip6_addr_set_state(netif, i, IP6_ADDR_TENTATIVE);
+      netif_ip6_addr_set_state_internal(netif, i, IP6_ADDR_TENTATIVE);
       if (chosen_idx != NULL) {
         *chosen_idx = i;
       }
+      netif_operation_end(netif, LWIP_NETIF_ADDRESS);
       return ERR_OK;
     }
   }
@@ -1661,6 +2060,7 @@ netif_add_ip6_address(struct netif *netif, const ip6_addr_t *ip6addr, s8_t *chos
   if (chosen_idx != NULL) {
     *chosen_idx = -1;
   }
+  netif_operation_end(netif, LWIP_NETIF_ADDRESS);
   return ERR_VAL;
 }
 

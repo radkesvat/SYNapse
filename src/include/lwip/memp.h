@@ -58,7 +58,15 @@ typedef enum {
 #include "lwip/priv/memp_priv.h"
 #include "lwip/stats.h"
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+typedef const struct memp_desc *memp_pool_list_t[MEMP_MAX];
+const memp_pool_list_t *lwip_instance_memp_pools(void);
+/* Caller holds a selected instance and supplies a live allocation from this pool type. */
+int lwip_instance_memp_owns(memp_t pool, const void *mem);
+#define memp_pools (*lwip_instance_memp_pools())
+#else
 extern const struct memp_desc* const memp_pools[MEMP_MAX];
+#endif
 
 /**
  * @ingroup mempool
@@ -81,6 +89,9 @@ extern const struct memp_desc* const memp_pools[MEMP_MAX];
 /**
  * @ingroup mempool
  * Declare a private memory pool
+ * A file-scope declaration is application-owned and shared across instances.
+ * Register pools in lwippools.h with MEMP_USE_CUSTOM_POOLS to include them
+ * in each instance's private allocator.
  * Private mempools example:
  * .h: only when pool is used in multiple .c files: LWIP_MEMPOOL_PROTOTYPE(my_private_pool);
  * .c:

@@ -67,6 +67,7 @@
 
 #if LWIP_IPV4 && LWIP_DHCP /* don't build if not configured for use in lwipopts.h */
 
+#include "lwip/priv/instance.h"
 #include "lwip/stats.h"
 #include "lwip/mem.h"
 #include "lwip/udp.h"
@@ -173,11 +174,7 @@
   handler;} } while(0)
 #endif
 
-/** Option handling: options are parsed in dhcp_parse_reply
- * and saved in an array where other functions can load them from.
- * This might be moved into the struct dhcp (not necessarily since
- * lwIP is single-threaded and the array is only used while in recv
- * callback). */
+/** The option arrays are scratch space for one receive callback per stack. */
 enum dhcp_option_idx {
   DHCP_OPTION_IDX_OVERLOAD = 0,
   DHCP_OPTION_IDX_MSG_TYPE,
@@ -198,31 +195,60 @@ enum dhcp_option_idx {
   DHCP_OPTION_IDX_MAX
 };
 
-/** Holds the decoded option values, only valid while in dhcp_recv.
-    @todo: move this into struct dhcp? */
-static u32_t dhcp_rx_options_val[DHCP_OPTION_IDX_MAX];
-/** Holds a flag which option was received and is contained in dhcp_rx_options_val,
-    only valid while in dhcp_recv.
-    @todo: move this into struct dhcp? */
-static u8_t  dhcp_rx_options_given[DHCP_OPTION_IDX_MAX];
-
-static u8_t dhcp_discover_request_options[] = {
-  DHCP_OPTION_SUBNET_MASK,
-  DHCP_OPTION_ROUTER,
-  DHCP_OPTION_BROADCAST
-#if LWIP_DHCP_PROVIDE_DNS_SERVERS
-  , DHCP_OPTION_DNS_SERVER
-#endif /* LWIP_DHCP_PROVIDE_DNS_SERVERS */
-#if LWIP_DHCP_GET_NTP_SRV
-  , DHCP_OPTION_NTP
-#endif /* LWIP_DHCP_GET_NTP_SRV */
-  DHCP_ADD_EXTRA_REQUEST_OPTIONS
+#if LWIP_MULTI_INSTANCE
+struct dhcp_instance {
+  struct udp_pcb *pcb;
+  u32_t options[DHCP_OPTION_IDX_MAX];
+  u32_t xid;
+  u8_t given[DHCP_OPTION_IDX_MAX];
+  u8_t users;
+#ifdef DHCP_GLOBAL_XID
+  u8_t xid_ready;
+#endif
 };
 
+#if !defined(DHCP_GLOBAL_XID) && !(DHCP_CREATE_RAND_XID && defined(LWIP_RAND))
+static void
+dhcp_instance_init(void *state)
+{
+  ((struct dhcp_instance *)state)->xid = 0xABCD0000;
+}
+LWIP_INSTANCE_MODULE_INIT(dhcp, struct dhcp_instance, dhcp_instance_init);
+#else
+LWIP_INSTANCE_MODULE(dhcp, struct dhcp_instance);
+#endif
+
+#define DHCP_STORAGE LWIP_INSTANCE_STATE(dhcp, struct dhcp_instance)
+#define dhcp_rx_options_val (DHCP_STORAGE.options)
+#define dhcp_rx_options_given (DHCP_STORAGE.given)
+#define dhcp_pcb (DHCP_STORAGE.pcb)
+#define dhcp_pcb_refcount (DHCP_STORAGE.users)
+#define dhcp_xid (DHCP_STORAGE.xid)
+#define xid_initialised (DHCP_STORAGE.xid_ready)
+#else
+static struct udp_pcb *dhcp_pcb;
+static u8_t dhcp_pcb_refcount;
+static u32_t dhcp_rx_options_val[DHCP_OPTION_IDX_MAX];
+static u8_t  dhcp_rx_options_given[DHCP_OPTION_IDX_MAX];
 #ifdef DHCP_GLOBAL_XID
-static u32_t xid;
+static u32_t dhcp_xid;
 static u8_t xid_initialised;
-#endif /* DHCP_GLOBAL_XID */
+#endif
+#endif /* LWIP_MULTI_INSTANCE */
+
+static const u8_t dhcp_discover_request_options[] = {
+  /* Additional options include their leading comma. */
+  DHCP_OPTION_SUBNET_MASK, DHCP_OPTION_ROUTER, DHCP_OPTION_BROADCAST
+#if LWIP_DHCP_PROVIDE_DNS_SERVERS
+  ,
+  DHCP_OPTION_DNS_SERVER
+#endif /* LWIP_DHCP_PROVIDE_DNS_SERVERS */
+#if LWIP_DHCP_GET_NTP_SRV
+  ,
+  DHCP_OPTION_NTP
+#endif /* LWIP_DHCP_GET_NTP_SRV */
+      DHCP_ADD_EXTRA_REQUEST_OPTIONS
+};
 
 #define dhcp_option_given(dhcp, idx)          (dhcp_rx_options_given[idx] != 0)
 #define dhcp_got_option(dhcp, idx)            (dhcp_rx_options_given[idx] = 1)
@@ -230,9 +256,6 @@ static u8_t xid_initialised;
 #define dhcp_clear_all_options(dhcp)          (memset(dhcp_rx_options_given, 0, sizeof(dhcp_rx_options_given)))
 #define dhcp_get_option_value(dhcp, idx)      (dhcp_rx_options_val[idx])
 #define dhcp_set_option_value(dhcp, idx, val) (dhcp_rx_options_val[idx] = (val))
-
-static struct udp_pcb *dhcp_pcb;
-static u8_t dhcp_pcb_refcount;
 
 /* DHCP client state machine functions */
 static err_t dhcp_discover(struct netif *netif);
@@ -757,6 +780,7 @@ void
 dhcp_set_struct(struct netif *netif, struct dhcp *dhcp)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
   LWIP_ASSERT("dhcp != NULL", dhcp != NULL);
   LWIP_ASSERT("netif already has a struct dhcp set", netif_dhcp_data(netif) == NULL);
@@ -779,6 +803,7 @@ void dhcp_cleanup(struct netif *netif)
 {
   struct dhcp *dhcp;
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
 
   dhcp = netif_dhcp_data(netif);
@@ -811,6 +836,7 @@ dhcp_start(struct netif *netif)
   u8_t saved_flags;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ERROR("netif != NULL", (netif != NULL), return ERR_ARG;);
   LWIP_ERROR("netif is not up, old style port?", netif_is_up(netif), return ERR_ARG;);
   dhcp = netif_dhcp_data(netif);
@@ -841,6 +867,10 @@ dhcp_start(struct netif *netif)
     LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp_start(): restarting DHCP configuration\n"));
 
     if (dhcp->pcb_allocated != 0) {
+#if LWIP_DHCP_DOES_ACD_CHECK
+      /* Restarting must unlink before memset clears the next ACD client. */
+      acd_remove(netif, &dhcp->acd);
+#endif
       dhcp_dec_pcb_refcount(); /* free DHCP PCB if not needed any more */
     }
     /* dhcp is cleared below, no need to reset flag*/
@@ -851,19 +881,16 @@ dhcp_start(struct netif *netif)
   memset(dhcp, 0, sizeof(struct dhcp));
   dhcp->flags = saved_flags & DHCP_FLAG_EXTERNAL_MEM;
 
-
-#if LWIP_DHCP_DOES_ACD_CHECK
-  /* add acd struct to list*/
-  acd_add(netif, &dhcp->acd, dhcp_conflict_callback);
-#endif /* LWIP_DHCP_DOES_ACD_CHECK */
-
-
   LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE, ("dhcp_start(): starting DHCP configuration\n"));
 
   if (dhcp_inc_pcb_refcount() != ERR_OK) { /* ensure DHCP PCB is allocated */
     return ERR_MEM;
   }
   dhcp->pcb_allocated = 1;
+#if LWIP_DHCP_DOES_ACD_CHECK
+  /* A failed PCB allocation must leave no ACD registration to outlive cleanup. */
+  acd_add(netif, &dhcp->acd, dhcp_conflict_callback);
+#endif
 
   if (!netif_is_link_up(netif)) {
     /* set state INIT and wait for dhcp_network_changed() to call dhcp_discover() */
@@ -899,6 +926,7 @@ dhcp_inform(struct netif *netif)
   u16_t options_out_len;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ERROR("netif != NULL", (netif != NULL), return;);
 
   if (dhcp_inc_pcb_refcount() != ERR_OK) { /* ensure DHCP PCB is allocated */
@@ -1165,6 +1193,7 @@ dhcp_renew(struct netif *netif)
   u16_t options_out_len;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE, ("dhcp_renew()\n"));
   dhcp_set_state(dhcp, DHCP_STATE_RENEWING);
 
@@ -1329,6 +1358,7 @@ dhcp_release_and_stop(struct netif *netif)
   ip_addr_t server_ip_addr;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE, ("dhcp_release_and_stop()\n"));
   if (dhcp == NULL) {
     return;
@@ -1898,19 +1928,19 @@ dhcp_create_msg(struct netif *netif, struct dhcp *dhcp, u8_t message_type, u16_t
   struct dhcp_msg *msg_out;
   u16_t options_out_len_loc;
 
-#ifndef DHCP_GLOBAL_XID
+#if !defined(DHCP_GLOBAL_XID) && !LWIP_MULTI_INSTANCE
   /** default global transaction identifier starting value (easy to match
    *  with a packet analyser). We simply increment for each new request.
    *  Predefine DHCP_GLOBAL_XID to a better value or a function call to generate one
    *  at runtime, any supporting function prototypes can be defined in DHCP_GLOBAL_XID_HEADER */
 #if DHCP_CREATE_RAND_XID && defined(LWIP_RAND)
-  static u32_t xid;
+  static u32_t dhcp_xid;
 #else /* DHCP_CREATE_RAND_XID && defined(LWIP_RAND) */
-  static u32_t xid = 0xABCD0000;
+  static u32_t dhcp_xid = 0xABCD0000;
 #endif /* DHCP_CREATE_RAND_XID && defined(LWIP_RAND) */
-#else
+#elif defined(DHCP_GLOBAL_XID)
   if (!xid_initialised) {
-    xid = DHCP_GLOBAL_XID;
+    dhcp_xid = DHCP_GLOBAL_XID;
     xid_initialised = !xid_initialised;
   }
 #endif
@@ -1930,15 +1960,14 @@ dhcp_create_msg(struct netif *netif, struct dhcp *dhcp, u8_t message_type, u16_t
     /* reuse transaction identifier in retransmissions */
     if (dhcp->tries == 0) {
 #if DHCP_CREATE_RAND_XID && defined(LWIP_RAND)
-      xid = LWIP_RAND();
+      dhcp_xid = LWIP_RAND();
 #else /* DHCP_CREATE_RAND_XID && defined(LWIP_RAND) */
-      xid++;
+      dhcp_xid++;
 #endif /* DHCP_CREATE_RAND_XID && defined(LWIP_RAND) */
     }
-    dhcp->xid = xid;
+    dhcp->xid = dhcp_xid;
   }
-  LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE,
-              ("transaction id xid(%"X32_F")\n", xid));
+  LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE, ("transaction id xid(%" X32_F ")\n", dhcp_xid));
 
   msg_out = (struct dhcp_msg *)p_out->payload;
   memset(msg_out, 0, sizeof(struct dhcp_msg));

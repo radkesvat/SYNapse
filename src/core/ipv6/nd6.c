@@ -62,6 +62,7 @@
 #include "lwip/ip.h"
 #include "lwip/stats.h"
 #include "lwip/dns.h"
+#include "lwip/priv/instance.h"
 
 #include <string.h>
 
@@ -85,6 +86,56 @@
 #error LWIP_ND6_NUM_ROUTERS must fit into an s8_t (max value: 127)
 #endif
 
+/* Static buffer to parse RA packet options */
+union ra_options {
+  struct lladdr_option lladdr;
+  struct mtu_option mtu;
+  struct prefix_option prefix;
+#if LWIP_ND6_RDNSS_MAX_DNS_SERVERS
+  struct rdnss_option rdnss;
+#endif
+};
+
+#if LWIP_MULTI_INSTANCE
+struct nd6_instance {
+  struct nd6_neighbor_cache_entry neighbors[LWIP_ND6_NUM_NEIGHBORS];
+  struct nd6_destination_cache_entry destinations[LWIP_ND6_NUM_DESTINATIONS];
+  struct nd6_prefix_list_entry prefixes[LWIP_ND6_NUM_PREFIXES];
+  struct nd6_router_list_entry routers[LWIP_ND6_NUM_ROUTERS];
+  u32_t reachable;
+  u32_t retransmit;
+  union ra_options options;
+  ip6_addr_t multicast;
+  netif_addr_idx_t destination_idx;
+  s8_t router_idx;
+  u8_t rs_reduction;
+#if LWIP_ND6_QUEUEING
+  u16_t queue_size;
+#endif
+};
+
+static void
+nd6_instance_init(void *state)
+{
+  struct nd6_instance *nd = (struct nd6_instance *)state;
+  nd->reachable = LWIP_ND6_REACHABLE_TIME;
+  nd->retransmit = LWIP_ND6_RETRANS_TIMER;
+}
+LWIP_INSTANCE_MODULE_INIT(nd6, struct nd6_instance, nd6_instance_init);
+#define ND6_STORAGE LWIP_INSTANCE_STATE(nd6, struct nd6_instance)
+#define neighbor_cache (ND6_STORAGE.neighbors)
+#define destination_cache (ND6_STORAGE.destinations)
+#define prefix_list (ND6_STORAGE.prefixes)
+#define default_router_list (ND6_STORAGE.routers)
+#define nd6_reachable_time (ND6_STORAGE.reachable)
+#define nd6_retrans_timer (ND6_STORAGE.retransmit)
+#define nd6_queue_size (ND6_STORAGE.queue_size)
+#define nd6_cached_destination_index (ND6_STORAGE.destination_idx)
+#define multicast_address (ND6_STORAGE.multicast)
+#define nd6_tmr_rs_reduction (ND6_STORAGE.rs_reduction)
+#define nd6_ra_buffer (ND6_STORAGE.options)
+#define last_router (ND6_STORAGE.router_idx)
+#else
 /* Router tables. */
 struct nd6_neighbor_cache_entry neighbor_cache[LWIP_ND6_NUM_NEIGHBORS];
 struct nd6_destination_cache_entry destination_cache[LWIP_ND6_NUM_DESTINATIONS];
@@ -94,9 +145,11 @@ struct nd6_router_list_entry default_router_list[LWIP_ND6_NUM_ROUTERS];
 /* Default values, can be updated by a RA message. */
 u32_t reachable_time = LWIP_ND6_REACHABLE_TIME;
 u32_t retrans_timer = LWIP_ND6_RETRANS_TIMER; /* @todo implement this value in timer */
+#define nd6_reachable_time reachable_time
+#define nd6_retrans_timer retrans_timer
 
 #if LWIP_ND6_QUEUEING
-static u8_t nd6_queue_size = 0;
+static u16_t nd6_queue_size;
 #endif
 
 /* Index for cache entries. */
@@ -106,17 +159,9 @@ static netif_addr_idx_t nd6_cached_destination_index;
 static ip6_addr_t multicast_address;
 
 static u8_t nd6_tmr_rs_reduction;
-
-/* Static buffer to parse RA packet options */
-union ra_options {
-  struct lladdr_option  lladdr;
-  struct mtu_option     mtu;
-  struct prefix_option  prefix;
-#if LWIP_ND6_RDNSS_MAX_DNS_SERVERS
-  struct rdnss_option   rdnss;
-#endif
-};
 static union ra_options nd6_ra_buffer;
+static s8_t last_router;
+#endif /* LWIP_MULTI_INSTANCE */
 
 /* Forward declarations. */
 static s8_t nd6_find_neighbor_cache_entry(const ip6_addr_t *ip6addr);
@@ -345,6 +390,7 @@ nd6_input(struct pbuf *p, struct netif *inp)
   s8_t i;
   s16_t dest_idx;
 
+  LWIP_ASSERT_OWNER(inp);
   ND6_STATS_INC(nd6.recv);
 
   msg_type = *((u8_t *)p->payload);
@@ -451,7 +497,7 @@ nd6_input(struct pbuf *p, struct netif *inp)
 
       neighbor_cache[i].netif = inp;
       neighbor_cache[i].state = ND6_REACHABLE;
-      neighbor_cache[i].counter.reachable_time = reachable_time;
+      neighbor_cache[i].counter.reachable_time = nd6_reachable_time;
 
       /* Send queued packets, if any. */
       if (neighbor_cache[i].q != NULL) {
@@ -645,10 +691,10 @@ nd6_input(struct pbuf *p, struct netif *inp)
     /* Re-set default timer values. */
 #if LWIP_ND6_ALLOW_RA_UPDATES
     if (ra_hdr->retrans_timer > 0) {
-      retrans_timer = lwip_htonl(ra_hdr->retrans_timer);
+      nd6_retrans_timer = lwip_htonl(ra_hdr->retrans_timer);
     }
     if (ra_hdr->reachable_time > 0) {
-      reachable_time = lwip_htonl(ra_hdr->reachable_time);
+      nd6_reachable_time = lwip_htonl(ra_hdr->reachable_time);
     }
 #endif /* LWIP_ND6_ALLOW_RA_UPDATES */
 
@@ -711,7 +757,7 @@ nd6_input(struct pbuf *p, struct netif *inp)
             (default_router_list[i].neighbor_entry->state == ND6_INCOMPLETE)) {
           nd6_store_neighbor_lladdr(default_router_list[i].neighbor_entry, lladdr_opt, inp);
           default_router_list[i].neighbor_entry->state = ND6_REACHABLE;
-          default_router_list[i].neighbor_entry->counter.reachable_time = reachable_time;
+          default_router_list[i].neighbor_entry->counter.reachable_time = nd6_reachable_time;
         }
         break;
       }
@@ -1712,7 +1758,6 @@ nd6_select_router(const ip6_addr_t *ip6addr, struct netif *netif)
 {
   struct netif *router_netif;
   s8_t i, j, valid_router;
-  static s8_t last_router;
 
   LWIP_UNUSED_ARG(ip6addr); /* @todo match preferred routes!! (must implement ND6_OPTION_TYPE_ROUTE_INFO) */
 
@@ -2145,7 +2190,6 @@ nd6_queue_packet(s8_t neighbor_index, struct pbuf *q)
     new_entry = NULL;
     if (nd6_queue_size < MEMP_NUM_ND6_QUEUE) {
       new_entry = (struct nd6_q_entry *)memp_malloc(MEMP_ND6_QUEUE);
-      nd6_queue_size++;
     }
     if ((new_entry == NULL) && (neighbor_cache[neighbor_index].q != NULL)) {
       /* Free oldest packet (as per RFC recommendation) */
@@ -2154,9 +2198,9 @@ nd6_queue_packet(s8_t neighbor_index, struct pbuf *q)
       r->next = NULL;
       nd6_free_q(r);
       new_entry = (struct nd6_q_entry *)memp_malloc(MEMP_ND6_QUEUE);
-      nd6_queue_size++;
     }
     if (new_entry != NULL) {
+      nd6_queue_size++;
       new_entry->next = NULL;
       new_entry->p = p;
       if (neighbor_cache[neighbor_index].q != NULL) {
@@ -2300,6 +2344,7 @@ nd6_get_next_hop_addr_or_queue(struct netif *netif, struct pbuf *q, const ip6_ad
 {
   s8_t i;
 
+  LWIP_ASSERT_OWNER(netif);
   /* Get next hop record. */
   i = nd6_get_next_hop_entry(ip6addr, netif);
   if (i < 0) {
@@ -2405,7 +2450,7 @@ nd6_reachability_hint(const ip6_addr_t *ip6addr)
 
   /* Set reachability state. */
   neighbor_cache[i].state = ND6_REACHABLE;
-  neighbor_cache[i].counter.reachable_time = reachable_time;
+  neighbor_cache[i].counter.reachable_time = nd6_reachable_time;
 }
 #endif /* LWIP_ND6_TCP_REACHABILITY_HINTS */
 
@@ -2419,6 +2464,7 @@ nd6_cleanup_netif(struct netif *netif)
 {
   u8_t i;
   s8_t router_index;
+  LWIP_ASSERT_OWNER(netif);
   for (i = 0; i < LWIP_ND6_NUM_PREFIXES; i++) {
     if (prefix_list[i].netif == netif) {
       prefix_list[i].netif = NULL;

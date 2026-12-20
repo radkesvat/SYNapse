@@ -109,6 +109,13 @@ void sys_timeout_debug(u32_t msecs, sys_timeout_handler handler, void *arg, cons
 void sys_timeout(u32_t msecs, sys_timeout_handler handler, void *arg);
 #endif /* LWIP_DEBUG_TIMERNAMES */
 
+#if LWIP_MULTI_INSTANCE || defined(__DOXYGEN__)
+/** @ingroup lwip_instances
+ * As sys_timeout(), returning ERR_MEM without registering if the instance's
+ * timer pool is full. Reserve capacity for the stack's own timers. */
+err_t sys_timeout_try(u32_t msecs, sys_timeout_handler handler, void *arg);
+#endif
+
 void sys_untimeout(sys_timeout_handler handler, void *arg);
 void sys_restart_timeouts(void);
 u32_t sys_check_timeouts(void);

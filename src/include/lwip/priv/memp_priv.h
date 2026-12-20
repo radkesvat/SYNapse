@@ -154,6 +154,11 @@ void *memp_malloc_pool(const struct memp_desc *desc);
 #endif
 void  memp_free_pool(const struct memp_desc* desc, void *mem);
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+/* Includes heap allocations and retained driver buffers, even without stats. */
+int lwip_instance_mem_busy(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

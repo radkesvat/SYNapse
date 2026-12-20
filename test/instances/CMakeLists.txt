@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.14)
 project(synapse_instances C)
 
 enable_testing()
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
 
 # Filelists.cmake also generates headers and documentation in the source
 # checkout. These tests use the checked-in headers from a read-only tree.
@@ -11,18 +13,69 @@ file(GLOB core CONFIGURE_DEPENDS
     "${lwip}/src/core/ipv4/*.c"
     "${lwip}/src/core/ipv6/*.c")
 
-function(add_stack_test name ack)
-    add_executable(${name} main.c ack.c ${core} "${lwip}/src/netif/ethernet.c")
+function(add_raw_test name entry multi shared ack)
+    add_executable(${name} ${entry} ${core} "${lwip}/src/netif/ethernet.c")
     target_compile_features(${name} PRIVATE c_std_11)
     target_include_directories(${name} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${lwip}/src/include"
         "${lwip}/contrib/ports/unix/port/include")
     target_compile_definitions(${name} PRIVATE
+        LWIP_MULTI_INSTANCE=${multi}
+        LWIP_INSTANCE_SHARED_MEMORY=${shared}
         LWIP_TCP_ACK_BATCH=${ack})
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
 endfunction()
 
-add_stack_test(singleton     0)
-add_stack_test(singleton_ack 1)
+function(add_stack_test name multi shared ack)
+    add_raw_test(${name} main.c ${multi} ${shared} ${ack})
+    target_sources(${name} PRIVATE ack.c)
+    if(multi)
+        target_sources(${name} PRIVATE instance.c parallel.c)
+        target_link_libraries(${name} PRIVATE Threads::Threads)
+        if(NOT shared)
+            target_sources(${name} PRIVATE allocator.c)
+        endif()
+    endif()
+endfunction()
+
+add_stack_test(singleton     0 0 0)
+add_stack_test(singleton_ack 0 0 1)
+add_stack_test(private       1 0 0)
+add_stack_test(private_ack   1 0 1)
+add_stack_test(shared        1 1 0)
+add_stack_test(shared_ack    1 1 1)
+
+add_stack_test(single_netif  1 0 1)
+target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)
+
+add_raw_test(custom_slot slot.c 1 0 1)
+target_compile_definitions(custom_slot PRIVATE TEST_CUSTOM_SLOT=1 LWIP_TIMERS=0)
+
+add_stack_test(optional      1 0 1)
+target_compile_definitions(optional PRIVATE LWIP_INSTANCE_EXTRA_NETIFS=1)
+target_sources(optional PRIVATE optional.c
+    "${lwip}/src/netif/bridgeif.c"
+    "${lwip}/src/netif/bridgeif_fdb.c"
+    "${lwip}/src/netif/lowpan6.c"
+    "${lwip}/src/netif/lowpan6_common.c"
+    "${lwip}/src/netif/lowpan6_ble.c"
+    "${lwip}/src/netif/zepif.c")
+
+add_stack_test(shared_ppp    1 1 1)
+file(GLOB ppp CONFIGURE_DEPENDS
+    "${lwip}/src/netif/ppp/*.c"
+    "${lwip}/src/netif/ppp/polarssl/*.c")
+target_sources(shared_ppp PRIVATE ppp.c ${ppp})
+target_compile_definitions(shared_ppp PRIVATE
+    PPP_SUPPORT=1 PPPOE_SUPPORT=1 PPPOL2TP_SUPPORT=1 PPP_IPV6_SUPPORT=1
+    PAP_SUPPORT=1 CHAP_SUPPORT=1 MD5_SUPPORT=1 MEMP_NUM_PPP_PCB=2)
+
+# Build the documented example with its own minimal options and no sockets.
+set(example "${lwip}/contrib/examples/instances")
+add_executable(instance_example "${example}/main.c" ${core})
+target_compile_features(instance_example PRIVATE c_std_11)
+target_include_directories(instance_example PRIVATE
+    "${example}" "${lwip}/src/include" "${lwip}/contrib/ports/unix/port/include")
+add_test(NAME instance_example COMMAND instance_example)

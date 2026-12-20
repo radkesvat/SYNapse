@@ -319,26 +319,52 @@ struct tcp_seg {
 #define TCPWND_MIN16(x)    x
 #endif /* LWIP_WND_SCALE */
 
-/* Global variables: */
-extern struct tcp_pcb *tcp_input_pcb;
-extern u32_t tcp_ticks;
-extern u8_t tcp_active_pcbs_changed;
-
 /* The TCP PCB lists. */
-union tcp_listen_pcbs_t { /* List of all TCP PCBs in LISTEN state. */
+union tcp_listen_pcbs_t {
   struct tcp_pcb_listen *listen_pcbs;
   struct tcp_pcb *pcbs;
 };
-extern struct tcp_pcb *tcp_bound_pcbs;
-extern union tcp_listen_pcbs_t tcp_listen_pcbs;
-extern struct tcp_pcb *tcp_active_pcbs;  /* List of all TCP PCBs that are in a
-              state in which they accept or send
-              data. */
-extern struct tcp_pcb *tcp_tw_pcbs;      /* List of all TCP PCBs in TIME-WAIT. */
 
 #define NUM_TCP_PCB_LISTS_NO_TIME_WAIT  3
 #define NUM_TCP_PCB_LISTS               4
+#if LWIP_MULTI_INSTANCE
+struct lwip_tcp_state {
+  struct tcp_pcb *input;
+  struct tcp_pcb *bound;
+  union tcp_listen_pcbs_t listen;
+  struct tcp_pcb *active;
+  struct tcp_pcb *time_wait;
+  struct tcp_pcb **lists[NUM_TCP_PCB_LISTS];
+  u32_t ticks;
+  u32_t reconcile_epoch;
+  u32_t iss;
+  u16_t port;
+  u8_t active_changed;
+  u8_t timer;
+  u8_t timer_ctr;
+#if LWIP_TCP_PCB_NUM_EXT_ARGS
+  u8_t ext_arg_id;
+#endif
+};
+struct lwip_tcp_state *lwip_tcp_state(void);
+#define tcp_input_pcb (lwip_tcp_state()->input)
+#define tcp_ticks (lwip_tcp_state()->ticks)
+#define tcp_active_pcbs_changed (lwip_tcp_state()->active_changed)
+#define tcp_bound_pcbs (lwip_tcp_state()->bound)
+#define tcp_listen_pcbs (lwip_tcp_state()->listen)
+#define tcp_active_pcbs (lwip_tcp_state()->active)
+#define tcp_tw_pcbs (lwip_tcp_state()->time_wait)
+#define tcp_pcb_lists (lwip_tcp_state()->lists)
+#else
+extern struct tcp_pcb *tcp_input_pcb;
+extern u32_t tcp_ticks;
+extern u8_t tcp_active_pcbs_changed;
+extern struct tcp_pcb *tcp_bound_pcbs;
+extern union tcp_listen_pcbs_t tcp_listen_pcbs;
+extern struct tcp_pcb *tcp_active_pcbs;
+extern struct tcp_pcb *tcp_tw_pcbs;
 extern struct tcp_pcb ** const tcp_pcb_lists[NUM_TCP_PCB_LISTS];
+#endif
 
 /* Axioms about the above lists:
    1) Every TCP PCB that is not CLOSED is in one of the lists.
@@ -513,7 +539,14 @@ s16_t tcp_pcbs_sane(void);
  * that a timer is needed (i.e. active- or time-wait-pcb found). */
 void tcp_timer_needed(void);
 
+#if LWIP_MULTI_INSTANCE
+void tcp_netif_ip_addr_changed(const struct netif *netif, const ip_addr_t *old_addr,
+                               const ip_addr_t *new_addr);
+int tcp_netif_can_remove(const struct netif *netif);
+void tcp_netif_removed(const struct netif *netif);
+#else
 void tcp_netif_ip_addr_changed(const ip_addr_t* old_addr, const ip_addr_t* new_addr);
+#endif
 
 #if TCP_QUEUE_OOSEQ
 void tcp_free_ooseq(struct tcp_pcb *pcb);

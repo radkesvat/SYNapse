@@ -75,6 +75,129 @@
 #include "lwip/ip6_frag.h"
 #include "lwip/mld6.h"
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+#include "lwip/priv/instance.h"
+
+/* Share only immutable pool geometry. Each instance has its own descriptors,
+ * free lists, counters and aligned backing store, including lwippools.h. */
+struct memp_geometry {
+#if defined(LWIP_DEBUG) || MEMP_OVERFLOW_CHECK || LWIP_STATS_DISPLAY
+  const char *desc;
+#endif
+  u16_t size;
+#if !MEMP_MEM_MALLOC
+  u16_t num;
+#endif
+};
+
+static const struct memp_geometry pool_geometry[MEMP_MAX] = {
+#if MEMP_MEM_MALLOC
+#define LWIP_MEMPOOL(name, num, size, desc) { DECLARE_LWIP_MEMPOOL_DESC(desc) LWIP_MEM_ALIGN_SIZE(size) },
+#else
+#define LWIP_MEMPOOL(name, num, size, desc)                                                                  \
+  { DECLARE_LWIP_MEMPOOL_DESC(desc) LWIP_MEM_ALIGN_SIZE(size), (num) },
+#endif
+#include "lwip/priv/memp_std.h"
+};
+
+struct memp_state {
+  memp_pool_list_t pools;
+  struct memp_desc descriptors[MEMP_MAX];
+#if MEMP_STATS
+  struct stats_mem counters[MEMP_MAX];
+#endif
+#if !MEMP_MEM_MALLOC
+  struct memp *heads[MEMP_MAX];
+  /* The first element needs alignment padding. Every stride is aligned. */
+  u8_t storage[MEM_ALIGNMENT
+#define LWIP_MEMPOOL(name, num, size, desc) +(size_t)(num) * (MEMP_SIZE + MEMP_ALIGN_SIZE(size))
+#include "lwip/priv/memp_std.h"
+  ];
+#endif
+};
+LWIP_INSTANCE_MODULE(memp, struct memp_state);
+
+const memp_pool_list_t *
+lwip_instance_memp_pools(void)
+{
+  return (const memp_pool_list_t *)&LWIP_INSTANCE_STATE(memp, struct memp_state).pools;
+}
+
+static void
+memp_init_instance(void)
+{
+  struct memp_state *state = &LWIP_INSTANCE_STATE(memp, struct memp_state);
+#if !MEMP_MEM_MALLOC
+  u8_t *base = (u8_t *)LWIP_MEM_ALIGN(state->storage);
+#endif
+  u16_t i;
+  for (i = 0; i < MEMP_MAX; ++i) {
+    struct memp_desc *desc = &state->descriptors[i];
+    state->pools[i] = desc;
+    desc->size = pool_geometry[i].size;
+#if defined(LWIP_DEBUG) || MEMP_OVERFLOW_CHECK || LWIP_STATS_DISPLAY
+    desc->desc = pool_geometry[i].desc;
+#endif
+#if MEMP_STATS
+    desc->stats = &state->counters[i];
+#endif
+#if !MEMP_MEM_MALLOC
+    desc->num = pool_geometry[i].num;
+    desc->tab = &state->heads[i];
+    desc->base = base;
+    base += (size_t)desc->num * (MEMP_SIZE + MEMP_ALIGN_SIZE(desc->size));
+#endif
+  }
+}
+
+int
+lwip_instance_memp_owns(memp_t pool, const void *mem)
+{
+#if MEMP_MEM_MALLOC
+  LWIP_UNUSED_ARG(pool);
+  return lwip_instance_mem_owns((const u8_t *)mem - MEMP_SIZE);
+#else
+  const struct memp_desc *desc = memp_pools[pool];
+  const size_t stride = MEMP_SIZE + MEMP_ALIGN_SIZE(desc->size);
+  const mem_ptr_t offset = (mem_ptr_t)mem - (mem_ptr_t)desc->base - MEMP_SIZE;
+  return (offset < desc->num * stride) && ((offset % stride) == 0);
+#endif
+}
+
+int
+lwip_instance_mem_busy(void)
+{
+#if !MEMP_MEM_MALLOC
+  /* Check at teardown instead of maintaining an additional counter on every
+   * allocation. A retained element makes the free list shorter than capacity. */
+  u16_t i;
+  for (i = 0; i < MEMP_MAX; ++i) {
+    const struct memp_desc *desc = memp_pools[i];
+    const struct memp *item = *desc->tab;
+    u16_t remaining = desc->num;
+    while ((item != NULL) && (remaining > 0)) {
+      item = item->next;
+      --remaining;
+    }
+    if ((item != NULL) || (remaining != 0)) {
+      return 1;
+    }
+  }
+#endif
+#if !MEM_USE_POOLS
+  if (lwip_instance_heap_busy()) {
+    return 1;
+  }
+#endif
+#if LWIP_SUPPORT_CUSTOM_PBUF
+  if (lwip_instance_pbuf_busy()) {
+    return 1;
+  }
+#endif
+  return 0;
+}
+
+#else
 #define LWIP_MEMPOOL(name,num,size,desc) LWIP_MEMPOOL_DECLARE(name,num,size,desc)
 #include "lwip/priv/memp_std.h"
 
@@ -82,6 +205,7 @@ const struct memp_desc *const memp_pools[MEMP_MAX] = {
 #define LWIP_MEMPOOL(name,num,size,desc) &memp_ ## name,
 #include "lwip/priv/memp_std.h"
 };
+#endif /* LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY */
 
 #ifdef LWIP_HOOK_FILENAME
 #include LWIP_HOOK_FILENAME
@@ -225,8 +349,14 @@ memp_init(void)
 {
   u16_t i;
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  memp_init_instance();
+#endif
   /* for every pool: */
   for (i = 0; i < LWIP_ARRAYSIZE(memp_pools); i++) {
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY && MEMP_STATS
+    memset(memp_pools[i]->stats, 0, sizeof(struct stats_mem));
+#endif
     memp_init_pool(memp_pools[i]);
 
 #if LWIP_STATS && MEMP_STATS
@@ -421,6 +551,9 @@ memp_free(memp_t type, void *mem)
 {
 #ifdef LWIP_HOOK_MEMP_AVAILABLE
   struct memp *old_first;
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY
+  SYS_ARCH_DECL_PROTECT(protection);
+#endif
 #endif
 
   LWIP_ERROR("memp_free: type < MEMP_MAX", (type < MEMP_MAX), return;);
@@ -429,17 +562,28 @@ memp_free(memp_t type, void *mem)
     return;
   }
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("memp_free: foreign allocation", lwip_instance_memp_owns(type, mem), return;);
+#endif
 #if MEMP_OVERFLOW_CHECK >= 2
   memp_overflow_check_all();
 #endif /* MEMP_OVERFLOW_CHECK >= 2 */
 
 #ifdef LWIP_HOOK_MEMP_AVAILABLE
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY
+  /* Observe the actual transition under the same (nestable) protection as
+   * the free list update. Notify the application after releasing it. */
+  SYS_ARCH_PROTECT(protection);
+#endif
   old_first = *memp_pools[type]->tab;
 #endif
 
   do_memp_free_pool(memp_pools[type], mem);
 
 #ifdef LWIP_HOOK_MEMP_AVAILABLE
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY
+  SYS_ARCH_UNPROTECT(protection);
+#endif
   if (old_first == NULL) {
     LWIP_HOOK_MEMP_AVAILABLE(type);
   }

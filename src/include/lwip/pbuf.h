@@ -247,15 +247,32 @@ struct pbuf_custom {
   struct pbuf pbuf;
   /** This function is called when pbuf_free deallocates this pbuf(_custom) */
   pbuf_free_custom_fn custom_free_function;
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  /** Private driver buffers must be released under their original stack. */
+  struct lwip_instance *instance;
+#endif
 };
 #endif /* LWIP_SUPPORT_CUSTOM_PBUF */
+
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+/** Test one live buffer against the currently selected instance. */
+int lwip_instance_pbuf_owns(const struct pbuf *p);
+#if LWIP_SUPPORT_CUSTOM_PBUF
+int lwip_instance_pbuf_busy(void);
+#endif
+#endif
 
 /** Define this to 0 to prevent freeing ooseq pbufs when the PBUF_POOL is empty */
 #ifndef PBUF_POOL_FREE_OOSEQ
 #define PBUF_POOL_FREE_OOSEQ 1
 #endif /* PBUF_POOL_FREE_OOSEQ */
 #if LWIP_TCP && TCP_QUEUE_OOSEQ && NO_SYS && PBUF_POOL_FREE_OOSEQ
+#if LWIP_MULTI_INSTANCE
+volatile u8_t *lwip_instance_ooseq_pending(void);
+#define pbuf_free_ooseq_pending (*lwip_instance_ooseq_pending())
+#else
 extern volatile u8_t pbuf_free_ooseq_pending;
+#endif
 void pbuf_free_ooseq(void);
 /** When not using sys_check_timeouts(), call PBUF_CHECK_FREE_OOSEQ()
     at regular intervals from main level to check if ooseq pbufs need to be

@@ -110,8 +110,19 @@ PACK_STRUCT_END
    (IPH_PROTO(iphdrA) == IPH_PROTO(iphdrB)) && (IPH_ID(iphdrA) == IPH_ID(iphdrB)))
 
 /* global variables */
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+struct ip4_frag_instance {
+  struct ip_reassdata *head;
+  u16_t count;
+};
+LWIP_INSTANCE_MODULE(ip4_frag, struct ip4_frag_instance);
+#define reassdatagrams (LWIP_INSTANCE_STATE(ip4_frag, struct ip4_frag_instance).head)
+#define ip_reass_pbufcount (LWIP_INSTANCE_STATE(ip4_frag, struct ip4_frag_instance).count)
+#else
 static struct ip_reassdata *reassdatagrams;
 static u16_t ip_reass_pbufcount;
+#endif
 
 /* function prototypes */
 static void ip_reass_dequeue_datagram(struct ip_reassdata *ipr, struct ip_reassdata *prev);
@@ -183,7 +194,12 @@ ip_reass_free_complete_datagram(struct ip_reassdata *ipr, struct ip_reassdata *p
       ipr->p = iprh->next_pbuf;
       /* Then, copy the original header into it. */
       SMEMCPY(p->payload, &ipr->iphdr, IP_HLEN);
-      icmp_time_exceeded(p, ICMP_TE_FRAG);
+#if LWIP_MULTI_INSTANCE
+      if (!lwip_instance_releasing())
+#endif
+      {
+        icmp_time_exceeded(p, ICMP_TE_FRAG);
+      }
       clen = pbuf_clen(p);
       LWIP_ASSERT("pbufs_freed + clen <= 0xffff", pbufs_freed + clen <= 0xffff);
       pbufs_freed = (u16_t)(pbufs_freed + clen);
@@ -213,6 +229,16 @@ ip_reass_free_complete_datagram(struct ip_reassdata *ipr, struct ip_reassdata *p
 
   return pbufs_freed;
 }
+
+#if LWIP_MULTI_INSTANCE
+void
+lwip_ip4_reass_cleanup(void)
+{
+  while (reassdatagrams != NULL) {
+    ip_reass_free_complete_datagram(reassdatagrams, NULL);
+  }
+}
+#endif
 
 #if IP_REASS_FREE_OLDEST
 /**

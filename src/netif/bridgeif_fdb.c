@@ -42,6 +42,7 @@
  */
 
 #include "netif/bridgeif.h"
+#if !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS
 #include "lwip/sys.h"
 #include "lwip/mem.h"
 #include "lwip/timeouts.h"
@@ -206,7 +207,25 @@ bridgeif_fdb_init(u16_t max_fdb_entries)
   fdb->max_fdb_entries = max_fdb_entries;
   fdb->fdb = (bridgeif_dfdb_entry_t *)(fdb + 1);
 
+#if LWIP_MULTI_INSTANCE
+  if (sys_timeout_try(BRIDGEIF_AGE_TIMER_MS, bridgeif_age_tmr, fdb) != ERR_OK) {
+    mem_free(fdb);
+    return NULL;
+  }
+#else
   sys_timeout(BRIDGEIF_AGE_TIMER_MS, bridgeif_age_tmr, fdb);
+#endif
 
   return fdb;
 }
+
+#if LWIP_MULTI_INSTANCE
+void
+bridgeif_fdb_free(void *fdb_ptr)
+{
+  sys_untimeout(bridgeif_age_tmr, fdb_ptr);
+  mem_free(fdb_ptr);
+}
+#endif
+
+#endif /* !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS */

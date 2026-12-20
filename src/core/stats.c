@@ -44,14 +44,54 @@
 #include "lwip/stats.h"
 #include "lwip/mem.h"
 #include "lwip/debug.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#include "lwip/sys.h"
+#endif
 
 #include <string.h>
 
+#if LWIP_MULTI_INSTANCE
+LWIP_INSTANCE_MODULE(stats, struct stats_);
+
+#if LWIP_INSTANCE_SHARED_MEMORY
+static struct stats_ shared_stats;
+
+struct stats_ *
+lwip_instance_shared_stats(void)
+{
+  return &shared_stats;
+}
+#endif
+
+struct stats_ *
+lwip_instance_stats(void)
+{
+#if LWIP_INSTANCE_SHARED_MEMORY
+  /* The shared pool descriptors are initialized before the first instance. */
+  if (lwip_instance_current() == NULL) {
+    return &shared_stats;
+  }
+#endif
+  return &LWIP_INSTANCE_STATE(stats, struct stats_);
+}
+#else
 struct stats_ lwip_stats;
+#endif
 
 void
 stats_init(void)
 {
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY
+  if (lwip_instance_current() != NULL) {
+#if MEMP_STATS
+    /* Immutable pointers to the pool counters published once by memp_init. */
+    memcpy(lwip_stats.memp, shared_stats.memp, sizeof(shared_stats.memp));
+#endif
+    return;
+  }
+  memset(&shared_stats, 0, sizeof(shared_stats));
+#endif
 #ifdef LWIP_DEBUG
 #if MEM_STATS
   lwip_stats.mem.name = "MEM";
@@ -104,6 +144,11 @@ stats_display_igmp(struct stats_igmp *igmp, const char *name)
 void
 stats_display_mem(struct stats_mem *mem, const char *name)
 {
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY
+  struct stats_mem snapshot;
+  SYS_ARCH_GET(*mem, snapshot);
+  mem = &snapshot;
+#endif
   LWIP_PLATFORM_DIAG(("\nMEM %s\n\t", name));
   LWIP_PLATFORM_DIAG(("avail: %"MEM_SIZE_F"\n\t", mem->avail));
   LWIP_PLATFORM_DIAG(("used: %"MEM_SIZE_F"\n\t", mem->used));

@@ -1,7 +1,13 @@
 /* Minimal NO_SYS port for the Unix test executables. */
 #include "test.h"
 #include "lwip/init.h"
+#include "lwip/instance.h"
 #include "lwip/sys.h"
+#if LWIP_INSTANCE_SHARED_MEMORY
+#include "lwip/memp.h"
+#include "lwip/stats.h"
+#include <pthread.h>
+#endif
 
 static _Thread_local u32_t now;
 
@@ -26,10 +32,69 @@ lwip_port_rand(void)
   return seed;
 }
 
+#if LWIP_INSTANCE_SHARED_MEMORY
+static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local sys_prot_t depth;
+
+sys_prot_t
+sys_arch_protect(void)
+{
+  if (!depth) {
+    CHECK(pthread_mutex_lock(&pool_lock) == 0);
+  }
+  return depth++;
+}
+
+void
+sys_arch_unprotect(sys_prot_t previous)
+{
+  CHECK(depth && previous == depth - 1);
+  if (!--depth) {
+    CHECK(pthread_mutex_unlock(&pool_lock) == 0);
+  }
+}
+#endif
+
 int
 main(void)
 {
+#if LWIP_MULTI_INSTANCE
+  void *storage;
+  lwip_instance_t *instance;
+#if LWIP_INSTANCE_SHARED_MEMORY
+  unsigned i;
+  CHECK(lwip_instance_shared_init() == ERR_OK);
+#endif
+  storage = malloc(lwip_instance_size());
+  CHECK(storage != NULL);
+  instance = lwip_instance_create(storage, lwip_instance_size(), NULL);
+  CHECK(instance != NULL && lwip_instance_enter(instance) == ERR_OK);
+  test_ack();
+#if !LWIP_INSTANCE_SHARED_MEMORY
+  test_allocator();
+#endif
+#if LWIP_INSTANCE_EXTRA_NETIFS
+  test_optional();
+#endif
+  lwip_instance_leave(instance);
+  CHECK(lwip_instance_destroy(instance) == ERR_OK);
+  free(storage);
+  test_instance();
+  test_parallel();
+#if PPP_SUPPORT
+  test_ppp();
+#endif
+#if LWIP_INSTANCE_SHARED_MEMORY
+  CHECK(lwip_stats.mem.used == 0);
+  for (i = 0; i < MEMP_MAX; ++i) {
+    CHECK(MEMP_STATS_GET(used, i) == 0);
+  }
+  CHECK(lwip_instance_shared_shutdown() == ERR_OK);
+  CHECK(pthread_mutex_destroy(&pool_lock) == 0);
+#endif
+#else
   lwip_init();
   test_ack();
+#endif
   return 0;
 }

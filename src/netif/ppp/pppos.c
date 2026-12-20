@@ -46,6 +46,7 @@
 #include "lwip/netif.h"
 #include "lwip/snmp.h"
 #include "lwip/priv/tcpip_priv.h"
+#include "lwip/priv/instance.h"
 #include "lwip/api.h"
 #include "lwip/ip4.h" /* for ip4_input() */
 
@@ -490,6 +491,7 @@ pppos_input(ppp_pcb *ppp, const void *s, int l)
 #if !PPP_INPROC_IRQ_SAFE
   LWIP_ASSERT_CORE_LOCKED();
 #endif
+  LWIP_ASSERT_OWNER(ppp->netif);
 
   /* Don't even bother parsing data if we are disconnected.
    * Added to that, ppp_input must never be called if the upper layer is down.

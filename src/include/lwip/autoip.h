@@ -63,6 +63,10 @@ struct autoip
   u8_t state;
   /** total number of probed/used Link Local IP-Addresses */
   u8_t tried_llipaddr;
+#if LWIP_MULTI_INSTANCE
+  /** Instance teardown releases only clients allocated by autoip_start(). */
+  u8_t heap_owned;
+#endif
   /** acd struct */
   struct acd acd;
 };
@@ -70,6 +74,9 @@ struct autoip
 
 void autoip_set_struct(struct netif *netif, struct autoip *autoip);
 void autoip_remove_struct(struct netif *netif);
+#if LWIP_MULTI_INSTANCE
+void autoip_cleanup(struct netif *netif);
+#endif
 err_t autoip_start(struct netif *netif);
 err_t autoip_stop(struct netif *netif);
 void autoip_network_changed_link_up(struct netif *netif);

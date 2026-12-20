@@ -96,7 +96,8 @@
  * build instructions and the example programs.
  *
  * Choose @ref lwip_nosys for a caller-driven stack or @ref lwip_os for
- * a TCP/IP thread. To coalesce ACKs over a bounded
+ * a TCP/IP thread. For multiple independent raw stacks on one or more
+ * workers, see @ref lwip_instances. To coalesce ACKs over a bounded
  * receive burst, see tcp_ack_batch_begin() and tcp_ack_batch_end().
  */
 

@@ -41,7 +41,7 @@
 
 #include "netif/lowpan6_opts.h"
 
-#if LWIP_IPV6 /* don't build if not configured for use in lwipopts.h */
+#if LWIP_IPV6 && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS)
 
 #include "netif/lowpan6_common.h"
 #include "lwip/pbuf.h"

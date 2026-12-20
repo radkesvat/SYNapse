@@ -123,7 +123,8 @@ enum nd6_neighbor_cache_entry_state {
 
 #define ND6_2HRS 7200 /* two hours, expressed in number of seconds */
 
-/* Router tables. */
+#if !LWIP_MULTI_INSTANCE
+/* Multi-instance builds keep these tables private to nd6.c. */
 /* @todo make these static? and entries accessible through API? */
 extern struct nd6_neighbor_cache_entry neighbor_cache[];
 extern struct nd6_destination_cache_entry destination_cache[];
@@ -133,6 +134,7 @@ extern struct nd6_router_list_entry default_router_list[];
 /* Default values, can be updated by a RA message. */
 extern u32_t reachable_time;
 extern u32_t retrans_timer;
+#endif
 
 #ifdef __cplusplus
 }

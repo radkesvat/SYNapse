@@ -94,6 +94,9 @@
 #include "lwip/memp.h"
 #include "lwip/dns.h"
 #include "lwip/prot/dns.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 #include <string.h>
 
@@ -101,6 +104,9 @@
 #ifndef DNS_RAND_TXID
 #if ((LWIP_DNS_SECURE & LWIP_DNS_SECURE_RAND_XID) != 0)
 #define DNS_RAND_TXID LWIP_RAND
+#elif LWIP_MULTI_INSTANCE
+#define DNS_USE_TXID_COUNTER 1
+#define DNS_RAND_TXID() (++DNS_STORAGE.txid)
 #else
 static u16_t dns_txid;
 #define DNS_RAND_TXID() (++dns_txid)
@@ -255,11 +261,7 @@ struct dns_req_entry {
 
 #if DNS_LOCAL_HOSTLIST
 
-#if DNS_LOCAL_HOSTLIST_IS_DYNAMIC
-/** Local host-list. For hostnames in this list, no
- *  external name resolution is performed */
-static struct local_hostlist_entry *local_hostlist_dynamic;
-#else /* DNS_LOCAL_HOSTLIST_IS_DYNAMIC */
+#if !DNS_LOCAL_HOSTLIST_IS_DYNAMIC
 
 /** Defining this allows the local_hostlist_static to be placed in a different
  * linker section (e.g. FLASH) */
@@ -291,6 +293,36 @@ static void dns_call_found(u8_t idx, ip_addr_t *addr);
  *----------------------------------------------------------------------------*/
 
 /* DNS variables */
+#if LWIP_MULTI_INSTANCE
+struct dns_instance {
+  struct udp_pcb *pcbs[DNS_MAX_SOURCE_PORTS];
+  struct dns_table_entry table[DNS_TABLE_SIZE];
+  struct dns_req_entry requests[DNS_MAX_REQUESTS];
+  ip_addr_t servers[DNS_MAX_SERVERS];
+#if DNS_LOCAL_HOSTLIST && DNS_LOCAL_HOSTLIST_IS_DYNAMIC
+  struct local_hostlist_entry *hosts;
+#endif
+#ifdef DNS_USE_TXID_COUNTER
+  u16_t txid;
+#endif
+#if ((LWIP_DNS_SECURE & LWIP_DNS_SECURE_RAND_SRC_PORT) != 0)
+  u8_t last_pcb_idx;
+#endif
+  u8_t seqno;
+};
+LWIP_INSTANCE_MODULE(dns, struct dns_instance);
+#define DNS_STORAGE LWIP_INSTANCE_STATE(dns, struct dns_instance)
+#define dns_pcbs (DNS_STORAGE.pcbs)
+#define dns_last_pcb_idx (DNS_STORAGE.last_pcb_idx)
+#define dns_seqno (DNS_STORAGE.seqno)
+#define dns_table (DNS_STORAGE.table)
+#define dns_requests (DNS_STORAGE.requests)
+#define dns_servers (DNS_STORAGE.servers)
+#define local_hostlist_dynamic (DNS_STORAGE.hosts)
+#else
+#if DNS_LOCAL_HOSTLIST && DNS_LOCAL_HOSTLIST_IS_DYNAMIC
+static struct local_hostlist_entry *local_hostlist_dynamic;
+#endif
 static struct udp_pcb        *dns_pcbs[DNS_MAX_SOURCE_PORTS];
 #if ((LWIP_DNS_SECURE & LWIP_DNS_SECURE_RAND_SRC_PORT) != 0)
 static u8_t                   dns_last_pcb_idx;
@@ -299,6 +331,7 @@ static u8_t                   dns_seqno;
 static struct dns_table_entry dns_table[DNS_TABLE_SIZE];
 static struct dns_req_entry   dns_requests[DNS_MAX_REQUESTS];
 static ip_addr_t              dns_servers[DNS_MAX_SERVERS];
+#endif /* LWIP_MULTI_INSTANCE */
 
 #if LWIP_IPV4
 const ip_addr_t dns_mquery_v4group = DNS_MQUERY_IPV4_GROUP_INIT;

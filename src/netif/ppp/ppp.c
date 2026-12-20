@@ -99,6 +99,7 @@
 #include "lwip/ip6.h" /* for ip6_input() */
 #endif /* PPP_IPV6_SUPPORT */
 #include "lwip/dns.h"
+#include "lwip/priv/instance.h"
 
 #include "netif/ppp/ppp_impl.h"
 #include "netif/ppp/pppos.h"
@@ -140,6 +141,9 @@
 /*************************/
 
 /* Memory pools */
+#if LWIP_MULTI_INSTANCE && (PPP_OPTIONS || PPP_NOTIFY || PPP_STATS_SUPPORT)
+#error "PPP_OPTIONS, PPP_NOTIFY and PPP_STATS_SUPPORT require a single stack"
+#endif
 #if PPPOS_SUPPORT
 LWIP_MEMPOOL_PROTOTYPE(PPPOS_PCB);
 #endif
@@ -153,6 +157,18 @@ LWIP_MEMPOOL_PROTOTYPE(PPPOL2TP_PCB);
 LWIP_MEMPOOL_PROTOTYPE(PPPAPI_MSG);
 #endif
 LWIP_MEMPOOL_DECLARE(PPP_PCB, MEMP_NUM_PPP_PCB, sizeof(ppp_pcb), "PPP_PCB")
+
+#if LWIP_MULTI_INSTANCE
+/* Only ppp_free() can release the link-specific driver and its PCB. */
+LWIP_INSTANCE_MODULE(ppp, unsigned);
+#define ppp_live_pcbs LWIP_INSTANCE_STATE(ppp, unsigned)
+
+int
+ppp_instance_busy(void)
+{
+  return ppp_live_pcbs != 0;
+}
+#endif
 
 /* FIXME: add stats per PPP session */
 #if PPP_STATS_SUPPORT
@@ -216,6 +232,7 @@ static err_t ppp_netif_output(struct netif *netif, struct pbuf *pb, u16_t protoc
 /***********************************/
 #if PPP_AUTH_SUPPORT
 void ppp_set_auth(ppp_pcb *pcb, u8_t authtype, const char *user, const char *passwd) {
+  LWIP_ASSERT_OWNER(pcb->netif);
   LWIP_ASSERT("pcb->phase == PPP_PHASE_DEAD", pcb->phase == PPP_PHASE_DEAD);
 
 #if PAP_SUPPORT
@@ -239,6 +256,7 @@ void ppp_set_auth(ppp_pcb *pcb, u8_t authtype, const char *user, const char *pas
 #if MPPE_SUPPORT
 /* Set MPPE configuration */
 void ppp_set_mppe(ppp_pcb *pcb, u8_t flags) {
+  LWIP_ASSERT_OWNER(pcb->netif);
   LWIP_ASSERT("pcb->phase == PPP_PHASE_DEAD", pcb->phase == PPP_PHASE_DEAD);
 
   if (flags == PPP_MPPE_DISABLE) {
@@ -256,6 +274,7 @@ void ppp_set_mppe(ppp_pcb *pcb, u8_t flags) {
 #if PPP_NOTIFY_PHASE
 void ppp_set_notify_phase_callback(ppp_pcb *pcb, ppp_notify_phase_cb_fn notify_phase_cb) {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb->netif);
   pcb->notify_phase_cb = notify_phase_cb;
   notify_phase_cb(pcb, pcb->phase, pcb->ctx_cb);
 }
@@ -274,6 +293,7 @@ void ppp_set_notify_phase_callback(ppp_pcb *pcb, ppp_notify_phase_cb_fn notify_p
  */
 err_t ppp_connect(ppp_pcb *pcb, u16_t holdoff) {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb->netif);
   if (pcb->phase != PPP_PHASE_DEAD) {
     return ERR_ALREADY;
   }
@@ -303,6 +323,7 @@ err_t ppp_connect(ppp_pcb *pcb, u16_t holdoff) {
  */
 err_t ppp_listen(ppp_pcb *pcb) {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb->netif);
   if (pcb->phase != PPP_PHASE_DEAD) {
     return ERR_ALREADY;
   }
@@ -335,6 +356,7 @@ err_t
 ppp_close(ppp_pcb *pcb, u8_t nocarrier)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb->netif);
 
   pcb->err_code = PPPERR_USER;
 
@@ -403,11 +425,23 @@ err_t ppp_free(ppp_pcb *pcb) {
 
   PPPDEBUG(LOG_DEBUG, ("ppp_free[%d]\n", pcb->netif->num));
 
+#if LWIP_MULTI_INSTANCE
+  /* Exact bindings can prevent removal. Keep the link and PCB for retry. */
+  err = netif_remove_checked(pcb->netif);
+  if (err != ERR_OK) {
+    return err;
+  }
+#else
   netif_remove(pcb->netif);
+#endif
 
   err = pcb->link_cb->free(pcb, pcb->link_ctx_cb);
 
   LWIP_MEMPOOL_FREE(PPP_PCB, pcb);
+#if LWIP_MULTI_INSTANCE
+  LWIP_ASSERT("unbalanced PPP release", ppp_live_pcbs > 0);
+  --ppp_live_pcbs;
+#endif
   return err;
 }
 
@@ -628,11 +662,14 @@ int ppp_init(void)
 
   LWIP_MEMPOOL_INIT(PPP_PCB);
 
+#if !LWIP_MULTI_INSTANCE || !LWIP_INSTANCE_SHARED_MEMORY
   /*
    * Initialize magic number generator now so that protocols may
-   * use magic numbers in initialization.
+   * use magic numbers in initialization. With shared pools ppp_init()
+   * runs at bootstrap and each instance initializes its own generator.
    */
   magic_init();
+#endif
 
   return 0;
 }
@@ -710,6 +747,9 @@ ppp_pcb *ppp_new(struct netif *pppif, const struct link_callbacks *callbacks, vo
     PPPDEBUG(LOG_ERR, ("ppp_new: netif_add failed\n"));
     return NULL;
   }
+#if LWIP_MULTI_INSTANCE
+  ++ppp_live_pcbs;
+#endif
   /* FIXME: user application should be responsible to call netif_set_up(),
    * remove it for next release with allowed behavior break */
   netif_set_up(pcb->netif);
@@ -778,6 +818,7 @@ void ppp_link_end(ppp_pcb *pcb) {
  */
 void ppp_input(ppp_pcb *pcb, struct pbuf *pb) {
   u16_t protocol;
+  LWIP_ASSERT_OWNER(pcb->netif);
 #if PPP_DEBUG && PPP_PROTOCOLNAME
   const char *pname;
 #endif /* PPP_DEBUG && PPP_PROTOCOLNAME */

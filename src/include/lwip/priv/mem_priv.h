@@ -46,6 +46,14 @@ extern "C" {
 
 #include "lwip/mem.h"
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+/* Caller holds the selected instance. The pointer must be a live allocation. */
+int lwip_instance_mem_owns(const void *mem);
+#if !MEM_USE_POOLS
+int lwip_instance_heap_busy(void);
+#endif
+#endif
+
 #if MEM_OVERFLOW_CHECK || MEMP_OVERFLOW_CHECK
 /* if MEM_OVERFLOW_CHECK or MEMP_OVERFLOW_CHECK is turned on, we reserve some
  * bytes at the beginning and at the end of each element, initialize them as

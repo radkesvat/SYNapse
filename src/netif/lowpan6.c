@@ -50,7 +50,11 @@
 
 #include "netif/lowpan6.h"
 
-#if LWIP_IPV6
+#if LWIP_IPV6 && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS)
+
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 #include "lwip/ip.h"
 #include "lwip/pbuf.h"
@@ -103,8 +107,33 @@ struct lowpan6_ieee802154_data {
 /* Maximum frame size is 127 bytes minus CRC size */
 #define LOWPAN6_MAX_PAYLOAD (127 - 2)
 
-/** Currently, this state is global, since there's only one 6LoWPAN netif */
+/* One 6LoWPAN network per stack, with independent reassembly and addressing. */
+#if LWIP_MULTI_INSTANCE
+struct lowpan6_instance {
+  struct lowpan6_ieee802154_data data;
+#if LWIP_6LOWPAN_INFER_SHORT_ADDRESS
+  struct lowpan6_link_addr short_addr;
+#endif
+};
+
+#if LWIP_6LOWPAN_INFER_SHORT_ADDRESS
+static void
+lowpan6_instance_init(void *state)
+{
+  ((struct lowpan6_instance *)state)->short_addr.addr_len = 2;
+}
+LWIP_INSTANCE_MODULE_INIT(lowpan6, struct lowpan6_instance, lowpan6_instance_init);
+#define short_mac_addr (LWIP_INSTANCE_STATE(lowpan6, struct lowpan6_instance).short_addr)
+#else
+LWIP_INSTANCE_MODULE(lowpan6, struct lowpan6_instance);
+#endif
+#define lowpan6_data (LWIP_INSTANCE_STATE(lowpan6, struct lowpan6_instance).data)
+#else
 static struct lowpan6_ieee802154_data lowpan6_data;
+#if LWIP_6LOWPAN_INFER_SHORT_ADDRESS
+static struct lowpan6_link_addr short_mac_addr = { 2, { 0, 0 } };
+#endif
+#endif /* LWIP_MULTI_INSTANCE */
 
 #if LWIP_6LOWPAN_NUM_CONTEXTS > 0
 #define LWIP_6LOWPAN_CONTEXTS(netif) lowpan6_data.lowpan6_context
@@ -113,10 +142,6 @@ static struct lowpan6_ieee802154_data lowpan6_data;
 #endif
 
 static const struct lowpan6_link_addr ieee_802154_broadcast = {2, {0xff, 0xff}};
-
-#if LWIP_6LOWPAN_INFER_SHORT_ADDRESS
-static struct lowpan6_link_addr short_mac_addr = {2, {0, 0}};
-#endif /* LWIP_6LOWPAN_INFER_SHORT_ADDRESS */
 
 /* IEEE 802.15.4 specific functions: */
 
@@ -334,6 +359,19 @@ dequeue_datagram(struct lowpan6_reass_helper *lrh, struct lowpan6_reass_helper *
     prev->next_packet = lrh->next_packet;
   }
 }
+
+#if LWIP_MULTI_INSTANCE
+/** Release retained fragments before the instance's packet storage goes away. */
+void
+lowpan6_cleanup(void)
+{
+  while (lowpan6_data.reass_list != NULL) {
+    struct lowpan6_reass_helper *head = lowpan6_data.reass_list;
+    dequeue_datagram(head, NULL);
+    free_reass_datagram(head);
+  }
+}
+#endif
 
 /**
  * Periodic timer for 6LowPAN functions:

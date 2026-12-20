@@ -64,6 +64,7 @@
 #include "lwip/def.h"
 #include "lwip/udp.h"
 #include "lwip/dns.h"
+#include "lwip/priv/instance.h"
 
 #include <string.h>
 
@@ -87,12 +88,7 @@
 #define LWIP_DHCP6_PROVIDE_DNS_SERVERS 0
 #endif
 
-
-/** Option handling: options are parsed in dhcp6_parse_reply
- * and saved in an array where other functions can load them from.
- * This might be moved into the struct dhcp6 (not necessarily since
- * lwIP is single-threaded and the array is only used while in recv
- * callback). */
+/** The option array is scratch space for one receive callback per stack. */
 enum dhcp6_option_idx {
   DHCP6_OPTION_IDX_CLI_ID = 0,
   DHCP6_OPTION_IDX_SERVER_ID,
@@ -112,8 +108,22 @@ struct dhcp6_option_info {
   u16_t val_length;
 };
 
-/** Holds the decoded option info, only valid while in dhcp6_recv. */
+#if LWIP_MULTI_INSTANCE
+struct dhcp6_instance {
+  struct udp_pcb *pcb;
+  struct dhcp6_option_info options[DHCP6_OPTION_IDX_MAX];
+  u8_t users;
+};
+LWIP_INSTANCE_MODULE(dhcp6, struct dhcp6_instance);
+#define DHCP6_STORAGE LWIP_INSTANCE_STATE(dhcp6, struct dhcp6_instance)
+#define dhcp6_rx_options (DHCP6_STORAGE.options)
+#define dhcp6_pcb (DHCP6_STORAGE.pcb)
+#define dhcp6_pcb_refcount (DHCP6_STORAGE.users)
+#else
+static struct udp_pcb *dhcp6_pcb;
+static u8_t dhcp6_pcb_refcount;
 struct dhcp6_option_info dhcp6_rx_options[DHCP6_OPTION_IDX_MAX];
+#endif
 
 #define dhcp6_option_given(dhcp6, idx)           (dhcp6_rx_options[idx].option_given != 0)
 #define dhcp6_got_option(dhcp6, idx)             (dhcp6_rx_options[idx].option_given = 1)
@@ -126,10 +136,6 @@ struct dhcp6_option_info dhcp6_rx_options[DHCP6_OPTION_IDX_MAX];
 
 const ip_addr_t dhcp6_All_DHCP6_Relay_Agents_and_Servers = IPADDR6_INIT_HOST(0xFF020000, 0, 0, 0x00010002);
 const ip_addr_t dhcp6_All_DHCP6_Servers = IPADDR6_INIT_HOST(0xFF020000, 0, 0, 0x00010003);
-
-static struct udp_pcb *dhcp6_pcb;
-static u8_t dhcp6_pcb_refcount;
-
 
 /* receive, unfold, parse and free incoming messages */
 static void dhcp6_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port);
@@ -184,6 +190,7 @@ dhcp6_dec_pcb_refcount(void)
 void
 dhcp6_set_struct(struct netif *netif, struct dhcp6 *dhcp6)
 {
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
   LWIP_ASSERT("dhcp6 != NULL", dhcp6 != NULL);
   LWIP_ASSERT("netif already has a struct dhcp6 set", netif_dhcp6_data(netif) == NULL);
@@ -198,18 +205,27 @@ dhcp6_set_struct(struct netif *netif, struct dhcp6 *dhcp6)
  * @ingroup dhcp6
  * Removes a struct dhcp6 from a netif.
  *
- * ATTENTION: Only use this when not using dhcp6_set_struct() to allocate the
- *            struct dhcp6 since the memory is passed back to the heap.
+ * In single-stack builds, release caller-supplied storage with
+ * dhcp6_remove_struct() instead. Multi-instance builds track ownership
+ * and only release internally allocated clients.
  *
  * @param netif the netif from which to remove the struct dhcp
  */
 void dhcp6_cleanup(struct netif *netif)
 {
+  struct dhcp6 *dhcp6;
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
 
-  if (netif_dhcp6_data(netif) != NULL) {
-    mem_free(netif_dhcp6_data(netif));
-    netif_set_client_data(netif, LWIP_NETIF_CLIENT_DATA_INDEX_DHCP6, NULL);
+  dhcp6 = netif_dhcp6_data(netif);
+  if (dhcp6 != NULL) {
+    dhcp6_remove_struct(netif);
+#if LWIP_MULTI_INSTANCE
+    if (!dhcp6->heap_owned) {
+      return;
+    }
+#endif
+    mem_free(dhcp6);
   }
 }
 
@@ -217,7 +233,9 @@ static struct dhcp6*
 dhcp6_get_struct(struct netif *netif, const char *dbg_requester)
 {
   struct dhcp6 *dhcp6 = netif_dhcp6_data(netif);
-  if (dhcp6 == NULL) {
+  int allocated = dhcp6 == NULL;
+  LWIP_UNUSED_ARG(dbg_requester);
+  if (allocated) {
     LWIP_DEBUGF(DHCP6_DEBUG | LWIP_DBG_TRACE, ("%s: mallocing new DHCPv6 client\n", dbg_requester));
     dhcp6 = (struct dhcp6 *)mem_malloc(sizeof(struct dhcp6));
     if (dhcp6 == NULL) {
@@ -227,6 +245,9 @@ dhcp6_get_struct(struct netif *netif, const char *dbg_requester)
 
     /* clear data structure, this implies DHCP6_STATE_OFF */
     memset(dhcp6, 0, sizeof(struct dhcp6));
+#if LWIP_MULTI_INSTANCE
+    dhcp6->heap_owned = 1;
+#endif
     /* store this dhcp6 client in the netif */
     netif_set_client_data(netif, LWIP_NETIF_CLIENT_DATA_INDEX_DHCP6, dhcp6);
   } else {
@@ -236,8 +257,10 @@ dhcp6_get_struct(struct netif *netif, const char *dbg_requester)
 
   if (!dhcp6->pcb_allocated) {
     if (dhcp6_inc_pcb_refcount() != ERR_OK) { /* ensure DHCP6 PCB is allocated */
-      mem_free(dhcp6);
-      netif_set_client_data(netif, LWIP_NETIF_CLIENT_DATA_INDEX_DHCP6, NULL);
+      /* Preserve externally supplied storage for a later retry. */
+      if (allocated) {
+        dhcp6_cleanup(netif);
+      }
       return NULL;
     }
     LWIP_DEBUGF(DHCP6_DEBUG | LWIP_DBG_TRACE, ("%s: allocated dhcp6\n", dbg_requester));
@@ -253,6 +276,7 @@ dhcp6_get_struct(struct netif *netif, const char *dbg_requester)
 static void
 dhcp6_set_state(struct dhcp6 *dhcp6, u8_t new_state, const char *dbg_caller)
 {
+  LWIP_UNUSED_ARG(dbg_caller);
   LWIP_DEBUGF(DHCP6_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("DHCPv6 state: %d -> %d (%s)\n",
     dhcp6->state, new_state, dbg_caller));
   if (new_state != dhcp6->state) {
@@ -317,6 +341,7 @@ dhcp6_enable_stateless(struct netif *netif)
 {
   struct dhcp6 *dhcp6;
 
+  LWIP_ASSERT_OWNER(netif);
   LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp6_enable_stateless(netif=%p) %c%c%"U16_F"\n", (void *)netif, netif->name[0], netif->name[1], (u16_t)netif->num));
 
   dhcp6 = dhcp6_get_struct(netif, "dhcp6_enable_stateless()");
@@ -347,6 +372,7 @@ dhcp6_disable(struct netif *netif)
 {
   struct dhcp6 *dhcp6;
 
+  LWIP_ASSERT_OWNER(netif);
   LWIP_DEBUGF(DHCP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_STATE, ("dhcp6_disable(netif=%p) %c%c%"U16_F"\n", (void *)netif, netif->name[0], netif->name[1], (u16_t)netif->num));
 
   dhcp6 = netif_dhcp6_data(netif);

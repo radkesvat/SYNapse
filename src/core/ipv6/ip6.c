@@ -40,6 +40,7 @@
  */
 
 #include "lwip/opt.h"
+#include "lwip/priv/instance.h"
 
 #if LWIP_IPV6  /* don't build if not configured for use in lwipopts.h */
 
@@ -543,6 +544,7 @@ ip6_input(struct pbuf *p, struct netif *inp)
 #endif /* LWIP_RAW */
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(inp);
 
   IP6_STATS_INC(ip6.recv);
 

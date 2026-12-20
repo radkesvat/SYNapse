@@ -5,6 +5,9 @@
 #include "lwip/ip.h"
 #include "lwip/memp.h"
 #include "lwip/priv/tcp_priv.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/instance.h"
+#endif
 
 #include <string.h>
 
@@ -37,6 +40,9 @@ capture(struct netif *netif, struct pbuf *p, const ip4_addr_t *dst)
 #if LWIP_TCP_ACK_BATCH
   if (e->checking_flush) {
     CHECK(tcp_ack_batch_begin() == ERR_INPROGRESS);
+#if LWIP_MULTI_INSTANCE
+    CHECK(lwip_instance_poll(lwip_instance_current(), 1) == ERR_INPROGRESS);
+#endif
   }
 #endif
   CHECK(p->tot_len <= link_mtu);
@@ -119,7 +125,11 @@ inject(struct endpoint *e, u32_t seq, u32_t ack, u8_t flags, u16_t bytes)
   }
   tcp->chksum = inet_chksum_pseudo(p, IP_PROTO_TCP, p->len, ip_2_ip4(&e->peer), netif_ip4_addr(&e->netif));
   CHECK(pbuf_add_header(p, IP_HLEN) == 0);
+#if LWIP_MULTI_INSTANCE
+  CHECK(lwip_instance_input(lwip_instance_current(), p, &e->netif) == ERR_OK);
+#else
   CHECK(e->netif.input(p, &e->netif) == ERR_OK);
+#endif
 }
 
 static void

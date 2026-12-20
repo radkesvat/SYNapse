@@ -58,7 +58,13 @@ typedef enum raw_input_state
 /* The following functions are the lower layer interface to RAW. */
 raw_input_state_t raw_input(struct pbuf *p, struct netif *inp);
 
+#if LWIP_MULTI_INSTANCE
+void raw_netif_ip_addr_changed(const struct netif *netif, const ip_addr_t *old_addr,
+                               const ip_addr_t *new_addr);
+int raw_netif_can_remove(const struct netif *netif);
+#else
 void raw_netif_ip_addr_changed(const ip_addr_t* old_addr, const ip_addr_t* new_addr);
+#endif
 
 #ifdef __cplusplus
 }

@@ -59,6 +59,9 @@
 #include "lwip/sys.h"
 #include "lwip/stats.h"
 #include "lwip/err.h"
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+#include "lwip/priv/instance.h"
+#endif
 
 #include <stdio.h>  /* snprintf */
 #include <string.h>
@@ -124,8 +127,11 @@ mem_overflow_check_raw(void *p, size_t size, const char *descr1, const char *des
 #endif /* MEM_SANITY_REGION_BEFORE_ALIGNED > 0 */
 #else
   LWIP_UNUSED_ARG(p);
-  LWIP_UNUSED_ARG(desc);
-  LWIP_UNUSED_ARG(descr);
+  LWIP_UNUSED_ARG(descr1);
+  LWIP_UNUSED_ARG(descr2);
+#endif
+#if !MEM_SANITY_REGION_AFTER_ALIGNED
+  LWIP_UNUSED_ARG(size);
 #endif
 }
 
@@ -147,8 +153,10 @@ mem_overflow_init_raw(void *p, size_t size)
 #endif
 #else /* MEM_SANITY_REGION_BEFORE_ALIGNED > 0 || MEM_SANITY_REGION_AFTER_ALIGNED > 0 */
   LWIP_UNUSED_ARG(p);
-  LWIP_UNUSED_ARG(desc);
 #endif /* MEM_SANITY_REGION_BEFORE_ALIGNED > 0 || MEM_SANITY_REGION_AFTER_ALIGNED > 0 */
+#if !MEM_SANITY_REGION_AFTER_ALIGNED
+  LWIP_UNUSED_ARG(size);
+#endif
 }
 #endif /* MEM_OVERFLOW_CHECK || MEMP_OVERFLOW_CHECK */
 
@@ -176,10 +184,45 @@ mem_trim(void *mem, mem_size_t size)
 
 #if MEM_CUSTOM_ALLOCATOR
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+/* A custom allocator (including libc) can return addresses from anywhere.
+ * Keep the owning arena with each allocation even with statistics disabled. */
+struct mem_state {
+  size_t outstanding;
+};
+LWIP_INSTANCE_MODULE(mem, struct mem_state);
+
+int
+lwip_instance_heap_busy(void)
+{
+  return LWIP_INSTANCE_STATE(mem, struct mem_state).outstanding != 0;
+}
+#endif
+
+#if (LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY) || (LWIP_STATS && MEM_STATS)
+struct mem_header {
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  struct mem_state *owner;
+#endif
 #if LWIP_STATS && MEM_STATS
-#define MEM_LIBC_STATSHELPER_SIZE LWIP_MEM_ALIGN_SIZE(sizeof(mem_size_t))
+  mem_size_t size;
+#endif
+};
+#define MEM_HEADER_SIZE LWIP_MEM_ALIGN_SIZE(sizeof(struct mem_header))
+#define MEM_HAS_HEADER 1
 #else
-#define MEM_LIBC_STATSHELPER_SIZE 0
+#define MEM_HEADER_SIZE 0
+#define MEM_HAS_HEADER 0
+#endif
+
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+int
+lwip_instance_mem_owns(const void *mem)
+{
+  const struct mem_header *header =
+      (const struct mem_header *)(const void *)((const u8_t *)mem - MEM_HEADER_SIZE);
+  return header->owner == &LWIP_INSTANCE_STATE(mem, struct mem_state);
+}
 #endif
 
 /**
@@ -193,16 +236,33 @@ mem_trim(void *mem, mem_size_t size)
 void *
 mem_malloc(mem_size_t size)
 {
-  void *ret = MEM_CUSTOM_MALLOC(size + MEM_LIBC_STATSHELPER_SIZE);
+  void *ret;
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  struct mem_state *owner = &LWIP_INSTANCE_STATE(mem, struct mem_state);
+#endif
+#if MEM_HAS_HEADER
+  if (size > (mem_size_t)-1 - MEM_HEADER_SIZE) {
+    MEM_STATS_INC_LOCKED(err);
+    return NULL;
+  }
+#endif
+  ret = MEM_CUSTOM_MALLOC(size + MEM_HEADER_SIZE);
   if (ret == NULL) {
     MEM_STATS_INC_LOCKED(err);
   } else {
+#if MEM_HAS_HEADER
+    struct mem_header *header = (struct mem_header *)ret;
+#endif
     LWIP_ASSERT("malloc() must return aligned memory", LWIP_MEM_ALIGN(ret) == ret);
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+    header->owner = owner;
+    owner->outstanding++;
+#endif
 #if LWIP_STATS && MEM_STATS
-    *(mem_size_t *)ret = size;
-    ret = (u8_t *)ret + MEM_LIBC_STATSHELPER_SIZE;
+    header->size = size;
     MEM_STATS_INC_USED_LOCKED(used, size);
 #endif
+    ret = (u8_t *)ret + MEM_HEADER_SIZE;
   }
   return ret;
 }
@@ -216,9 +276,13 @@ mem_free(void *rmem)
 {
   LWIP_ASSERT("rmem != NULL", (rmem != NULL));
   LWIP_ASSERT("rmem == MEM_ALIGN(rmem)", (rmem == LWIP_MEM_ALIGN(rmem)));
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("mem_free: foreign allocation", lwip_instance_mem_owns(rmem), return;);
+  LWIP_INSTANCE_STATE(mem, struct mem_state).outstanding--;
+#endif
+  rmem = (u8_t *)rmem - MEM_HEADER_SIZE;
 #if LWIP_STATS && MEM_STATS
-  rmem = (u8_t *)rmem - MEM_LIBC_STATSHELPER_SIZE;
-  MEM_STATS_DEC_USED_LOCKED(used, *(mem_size_t *)rmem);
+  MEM_STATS_DEC_USED_LOCKED(used, ((struct mem_header *)rmem)->size);
 #endif
   MEM_CUSTOM_FREE(rmem);
 }
@@ -226,6 +290,17 @@ mem_free(void *rmem)
 #elif MEM_USE_POOLS
 
 /* lwIP heap implemented with different sized pools */
+
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+int
+lwip_instance_mem_owns(const void *mem)
+{
+  const size_t offset = LWIP_MEM_ALIGN_SIZE(sizeof(struct memp_malloc_helper));
+  const struct memp_malloc_helper *header =
+      (const struct memp_malloc_helper *)(const void *)((const u8_t *)mem - offset);
+  return lwip_instance_memp_owns(header->poolnr, header);
+}
+#endif
 
 /**
  * Allocate memory: determine the smallest pool that is big enough
@@ -241,6 +316,9 @@ mem_malloc(mem_size_t size)
   struct memp_malloc_helper *element = NULL;
   memp_t poolnr;
   mem_size_t required_size = size + LWIP_MEM_ALIGN_SIZE(sizeof(struct memp_malloc_helper));
+  if (required_size < size) {
+    return NULL;
+  }
 
   for (poolnr = MEMP_POOL_FIRST; poolnr <= MEMP_POOL_LAST; poolnr = (memp_t)(poolnr + 1)) {
     /* is this pool big enough to hold an element of the required size
@@ -279,7 +357,7 @@ mem_malloc(mem_size_t size)
 #endif /* MEMP_OVERFLOW_CHECK || (LWIP_STATS && MEM_STATS) */
 #if MEMP_OVERFLOW_CHECK
   /* initialize unused memory (diff between requested size and selected pool's size) */
-  memset((u8_t *)ret + size, 0xcd, memp_pools[poolnr]->size - size);
+  memset((u8_t *)ret + size, 0xcd, memp_pools[poolnr]->size - required_size);
 #endif /* MEMP_OVERFLOW_CHECK */
   return ret;
 }
@@ -307,16 +385,19 @@ mem_free(void *rmem)
   LWIP_ASSERT("hmem == MEM_ALIGN(hmem)", (hmem == LWIP_MEM_ALIGN(hmem)));
   LWIP_ASSERT("hmem->poolnr < MEMP_MAX", (hmem->poolnr < MEMP_MAX));
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("mem_free: foreign allocation", lwip_instance_memp_owns(hmem->poolnr, hmem), return;);
+#endif
   MEM_STATS_DEC_USED_LOCKED(used, hmem->size);
 #if MEMP_OVERFLOW_CHECK
   {
     u16_t i;
-    LWIP_ASSERT("MEM_USE_POOLS: invalid chunk size",
-                hmem->size <= memp_pools[hmem->poolnr]->size);
+    size_t available =
+        memp_pools[hmem->poolnr]->size - LWIP_MEM_ALIGN_SIZE(sizeof(struct memp_malloc_helper));
+    LWIP_ASSERT("MEM_USE_POOLS: invalid chunk size", hmem->size <= available);
     /* check that unused memory remained untouched (diff between requested size and selected pool's size) */
-    for (i = hmem->size; i < memp_pools[hmem->poolnr]->size; i++) {
-      u8_t data = *((u8_t *)rmem + i);
-      LWIP_ASSERT("MEM_USE_POOLS: mem overflow detected", data == 0xcd);
+    for (i = hmem->size; i < available; i++) {
+      LWIP_ASSERT("MEM_USE_POOLS: mem overflow detected", ((u8_t *)rmem)[i] == 0xcd);
     }
   }
 #endif /* MEMP_OVERFLOW_CHECK */
@@ -357,6 +438,38 @@ struct mem {
 #define SIZEOF_STRUCT_MEM    LWIP_MEM_ALIGN_SIZE(sizeof(struct mem))
 #define MEM_SIZE_ALIGNED     LWIP_MEM_ALIGN_SIZE(MEM_SIZE)
 
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+#ifdef LWIP_RAM_HEAP_POINTER
+#error "Private instances provide their own heap storage. Remove LWIP_RAM_HEAP_POINTER."
+#endif
+struct mem_state {
+  u8_t *base;
+  struct mem *limit;
+  struct mem *first_free;
+  u8_t storage[LWIP_MEM_ALIGN_BUFFER(MEM_SIZE_ALIGNED + (2U * SIZEOF_STRUCT_MEM))];
+};
+LWIP_INSTANCE_MODULE(mem, struct mem_state);
+
+#define LWIP_RAM_HEAP_POINTER LWIP_INSTANCE_STATE(mem, struct mem_state).storage
+#define ram (LWIP_INSTANCE_STATE(mem, struct mem_state).base)
+#define ram_end (LWIP_INSTANCE_STATE(mem, struct mem_state).limit)
+#define lfree (LWIP_INSTANCE_STATE(mem, struct mem_state).first_free)
+
+int
+lwip_instance_heap_busy(void)
+{
+  /* plug_holes coalesces all adjacent free blocks, including the first. */
+  const struct mem *head = (const struct mem *)(const void *)ram;
+  return head->used || (head->next != MEM_SIZE_ALIGNED);
+}
+
+int
+lwip_instance_mem_owns(const void *mem)
+{
+  return ((mem_ptr_t)mem >= (mem_ptr_t)ram + SIZEOF_STRUCT_MEM + MEM_SANITY_OFFSET) &&
+         ((mem_ptr_t)mem <= (mem_ptr_t)ram_end - MIN_SIZE_ALIGNED);
+}
+#else
 /** If you want to relocate the heap to external memory, simply define
  * LWIP_RAM_HEAP_POINTER as a void-pointer to that location.
  * If so, make sure the memory at that location is big enough (see below on
@@ -371,6 +484,7 @@ LWIP_DECLARE_MEMORY_ALIGNED(ram_heap, MEM_SIZE_ALIGNED + (2U * SIZEOF_STRUCT_MEM
 static u8_t *ram;
 /** the last entry, always unused! */
 static struct mem *ram_end;
+#endif
 
 /** concurrent access protection */
 #if !NO_SYS
@@ -405,7 +519,9 @@ static volatile u8_t mem_free_count;
 #endif /* LWIP_ALLOW_MEM_FREE_FROM_OTHER_CONTEXT */
 
 /** pointer to the lowest free block, this is used for faster search */
+#if !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_SHARED_MEMORY
 static struct mem * LWIP_MEM_LFREE_VOLATILE lfree;
+#endif
 
 #if MEM_SANITY_CHECK
 static void mem_sanity(void);
@@ -558,12 +674,13 @@ mem_sanity(void)
   u8_t last_used;
 
   /* begin with first element here */
-  mem = (struct mem *)ram;
+  mem = ptr_to_mem(0);
   LWIP_ASSERT("heap element used valid", (mem->used == 0) || (mem->used == 1));
   last_used = mem->used;
   LWIP_ASSERT("heap element prev ptr valid", mem->prev == 0);
   LWIP_ASSERT("heap element next ptr valid", mem->next <= MEM_SIZE_ALIGNED);
-  LWIP_ASSERT("heap element next ptr aligned", LWIP_MEM_ALIGN(ptr_to_mem(mem->next) == ptr_to_mem(mem->next)));
+  LWIP_ASSERT("heap element next ptr aligned",
+              LWIP_MEM_ALIGN(ptr_to_mem(mem->next)) == ptr_to_mem(mem->next));
 
   /* check all elements before the end of the heap */
   for (mem = ptr_to_mem(mem->next);
@@ -572,8 +689,10 @@ mem_sanity(void)
     LWIP_ASSERT("heap element aligned", LWIP_MEM_ALIGN(mem) == mem);
     LWIP_ASSERT("heap element prev ptr valid", mem->prev <= MEM_SIZE_ALIGNED);
     LWIP_ASSERT("heap element next ptr valid", mem->next <= MEM_SIZE_ALIGNED);
-    LWIP_ASSERT("heap element prev ptr aligned", LWIP_MEM_ALIGN(ptr_to_mem(mem->prev) == ptr_to_mem(mem->prev)));
-    LWIP_ASSERT("heap element next ptr aligned", LWIP_MEM_ALIGN(ptr_to_mem(mem->next) == ptr_to_mem(mem->next)));
+    LWIP_ASSERT("heap element prev ptr aligned",
+                LWIP_MEM_ALIGN(ptr_to_mem(mem->prev)) == ptr_to_mem(mem->prev));
+    LWIP_ASSERT("heap element next ptr aligned",
+                LWIP_MEM_ALIGN(ptr_to_mem(mem->next)) == ptr_to_mem(mem->next));
 
     if (last_used == 0) {
       /* 2 unused elements in a row? */
@@ -622,7 +741,7 @@ mem_free(void *rmem)
   /* cast through void* to get rid of alignment warnings */
   mem = (struct mem *)(void *)((u8_t *)rmem - (SIZEOF_STRUCT_MEM + MEM_SANITY_OFFSET));
 
-  if ((u8_t *)mem < ram || (u8_t *)rmem + MIN_SIZE_ALIGNED > (u8_t *)ram_end) {
+  if ((mem_ptr_t)mem < (mem_ptr_t)ram || (mem_ptr_t)rmem > (mem_ptr_t)ram_end - MIN_SIZE_ALIGNED) {
     LWIP_MEM_ILLEGAL_FREE("mem_free: illegal memory");
     LWIP_DEBUGF(MEM_DEBUG | LWIP_DBG_LEVEL_SEVERE, ("mem_free: illegal memory\n"));
     /* protect mem stats from concurrent access */
@@ -705,10 +824,10 @@ mem_trim(void *rmem, mem_size_t new_size)
     return NULL;
   }
 
-  LWIP_ASSERT("mem_trim: legal memory", (u8_t *)rmem >= (u8_t *)ram &&
-              (u8_t *)rmem < (u8_t *)ram_end);
+  LWIP_ASSERT("mem_trim: legal memory",
+              (mem_ptr_t)rmem >= (mem_ptr_t)ram && (mem_ptr_t)rmem < (mem_ptr_t)ram_end);
 
-  if ((u8_t *)rmem < (u8_t *)ram || (u8_t *)rmem >= (u8_t *)ram_end) {
+  if ((mem_ptr_t)rmem < (mem_ptr_t)ram || (mem_ptr_t)rmem >= (mem_ptr_t)ram_end) {
     LWIP_DEBUGF(MEM_DEBUG | LWIP_DBG_LEVEL_SEVERE, ("mem_trim: illegal memory\n"));
     /* protect mem stats from concurrent access */
     MEM_STATS_INC_LOCKED(illegal);
@@ -964,14 +1083,14 @@ mem_malloc_adjust_lfree:
 
 #endif /* MEM_USE_POOLS */
 
-#if MEM_CUSTOM_ALLOCATOR && (!LWIP_STATS || !MEM_STATS)
+#if MEM_CUSTOM_ALLOCATOR && !MEM_HAS_HEADER
 void *
 mem_calloc(mem_size_t count, mem_size_t size)
 {
   return MEM_CUSTOM_CALLOC(count, size);
 }
 
-#else /* MEM_CUSTOM_ALLOCATOR && (!LWIP_STATS || !MEM_STATS) */
+#else  /* MEM_CUSTOM_ALLOCATOR && !MEM_HAS_HEADER */
 /**
  * Contiguously allocates enough space for count objects that are size bytes
  * of memory each and returns a pointer to the allocated memory.
@@ -988,7 +1107,7 @@ mem_calloc(mem_size_t count, mem_size_t size)
   void *p;
   size_t alloc_size = (size_t)count * (size_t)size;
 
-  if ((size_t)(mem_size_t)alloc_size != alloc_size) {
+  if (((size_t)(mem_size_t)alloc_size != alloc_size) || ((count != 0) && (alloc_size / count != size))) {
     LWIP_DEBUGF(MEM_DEBUG | LWIP_DBG_LEVEL_SERIOUS, ("mem_calloc: could not allocate %"SZT_F" bytes\n", alloc_size));
     return NULL;
   }
@@ -1001,4 +1120,4 @@ mem_calloc(mem_size_t count, mem_size_t size)
   }
   return p;
 }
-#endif /* MEM_CUSTOM_ALLOCATOR && (!LWIP_STATS || !MEM_STATS) */
+#endif /* MEM_CUSTOM_ALLOCATOR && !MEM_HAS_HEADER */

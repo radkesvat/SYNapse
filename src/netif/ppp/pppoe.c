@@ -86,6 +86,9 @@
 #include "netif/ppp/lcp.h"
 #include "netif/ppp/ipcp.h"
 #include "netif/ppp/pppoe.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 /* Memory pool */
 LWIP_MEMPOOL_DECLARE(PPPOE_IF, MEMP_NUM_PPPOE_INTERFACES, sizeof(struct pppoe_softc), "PPPOE_IF")
@@ -147,7 +150,12 @@ static struct pppoe_softc* pppoe_find_softc_by_session(u_int session, struct net
 static struct pppoe_softc* pppoe_find_softc_by_hunique(u8_t *token, size_t len, struct netif *rcvif);
 
 /** linked list of created pppoe interfaces */
+#if LWIP_MULTI_INSTANCE
+LWIP_INSTANCE_MODULE(pppoe, struct pppoe_softc *);
+#define pppoe_softc_list LWIP_INSTANCE_STATE(pppoe, struct pppoe_softc *)
+#else
 static struct pppoe_softc *pppoe_softc_list;
+#endif
 
 /* Callbacks structure for PPP core */
 static const struct link_callbacks pppoe_callbacks = {
@@ -182,6 +190,11 @@ ppp_pcb *pppoe_create(struct netif *pppif,
   LWIP_UNUSED_ARG(concentrator_name);
 #endif /* PPPOE_SCNAME_SUPPORT */
   LWIP_ASSERT_CORE_LOCKED();
+#if LWIP_MULTI_INSTANCE
+  if (ethif == NULL || ethif->instance != lwip_instance_current() || !ethif->generation || ethif->removing) {
+    return NULL;
+  }
+#endif
 
 #if PPPOE_SCNAME_SUPPORT
   /*

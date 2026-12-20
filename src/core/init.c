@@ -61,6 +61,13 @@
 #include "netif/ppp/ppp_opts.h"
 #include "netif/ppp/ppp_impl.h"
 
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#if PPP_SUPPORT
+#include "netif/ppp/magic.h"
+#endif
+#endif
+
 #ifndef LWIP_SKIP_PACKING_CHECK
 
 #ifdef PACK_STRUCT_USE_INCLUDES
@@ -82,6 +89,28 @@ PACK_STRUCT_END
 /* Compile-time sanity checks for configuration errors.
  * These can be done independently of LWIP_DEBUG, without penalty.
  */
+#if LWIP_MULTI_INSTANCE
+#if !NO_SYS || LWIP_NETCONN || LWIP_SOCKET || LWIP_NETIF_API
+#error "LWIP_MULTI_INSTANCE requires the NO_SYS callback API"
+#endif
+#if LWIP_TIMERS_CUSTOM || LWIP_NETIF_LOOPBACK_MULTITHREADING
+#error "lwIP instances require owner-driven timers and loopback"
+#endif
+#if LWIP_INSTANCE_SHARED_MEMORY
+#if !SYS_LIGHTWEIGHT_PROT || (!MEM_USE_POOLS && !MEM_CUSTOM_ALLOCATOR)
+#error "Shared memory requires SYS_LIGHTWEIGHT_PROT and synchronized pools or a thread-safe custom allocator"
+#endif
+#else
+#if LWIP_ALLOW_MEM_FREE_FROM_OTHER_CONTEXT
+#error "Private instance memory must be released on its owner"
+#endif
+#if PPP_SUPPORT
+#error "PPP uses shared custom pools and requires LWIP_INSTANCE_SHARED_MEMORY"
+#endif
+#endif
+#elif LWIP_INSTANCE_SHARED_MEMORY || LWIP_INSTANCE_EXTRA_NETIFS
+#error "Instance options require LWIP_MULTI_INSTANCE"
+#endif
 #if LWIP_TCP_ACK_BATCH && !LWIP_TCP
 #error "LWIP_TCP_ACK_BATCH requires LWIP_TCP"
 #endif
@@ -342,7 +371,11 @@ PACK_STRUCT_END
  * Use this in NO_SYS mode. Use tcpip_init() otherwise.
  */
 void
+#if LWIP_MULTI_INSTANCE
+lwip_instance_start(void)
+#else
 lwip_init(void)
+#endif
 {
 #ifndef LWIP_SKIP_CONST_CHECK
   int a = 0;
@@ -358,8 +391,10 @@ lwip_init(void)
 #if !NO_SYS
   sys_init();
 #endif /* !NO_SYS */
+#if !LWIP_INSTANCE_SHARED_MEMORY
   mem_init();
   memp_init();
+#endif
   pbuf_init();
   netif_init();
 #if LWIP_IPV4
@@ -384,7 +419,11 @@ lwip_init(void)
   dns_init();
 #endif /* LWIP_DNS */
 #if PPP_SUPPORT
+#if LWIP_INSTANCE_SHARED_MEMORY
+  magic_init();
+#else
   ppp_init();
+#endif
 #endif
 
 #if LWIP_TIMERS

@@ -8,7 +8,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#firmware-integration">Firmware integration</a> ·
-  <a href="#ack-batching">ACK batching</a> ·
+  <a href="#workers-and-ack-batches">Workers and ACK batches</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#contributing">Contributing</a>
 </p>
@@ -23,7 +23,7 @@ Build for IPv4, IPv6, or both. Enable just the services your device needs, from 
 
 | TCP scenario | What SYNapse does |
 | --- | --- |
-| A burst of in-order data arrives | An [explicit ACK batch](#ack-batching) lets one cumulative ACK cover several segments. Outgoing data can carry the ACK. |
+| A burst of in-order data arrives | An [explicit ACK batch](#workers-and-ack-batches) lets one cumulative ACK cover several segments. Outgoing data can carry the ACK. |
 | A fast retransmit fails | At the next retransmission timeout, TCP [retries the missing segment first](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L833-L882). |
 | The peer advertises a smaller window | TCP can [split queued data](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2196-L2241) without losing bytes or sending `FIN` too early. |
 | TCP timestamps leave little room for data | [`tcp_write()` accounts for option padding](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2250-L2313) when sizing the payload. |
@@ -59,9 +59,25 @@ Already using lwIP? Point `LWIP_DIR` at this checkout and start with your existi
 
 For CMake projects, [BUILDING](BUILDING) shows how to link `lwipcore` and set your include paths. The [configuration reference](src/include/lwip/opt.h) lists the defaults you can override.
 
-## ACK batching
+## Workers and ACK batches
 
-Enable `LWIP_TCP_ACK_BATCH=1` in `lwipopts.h` and rebuild the stack and its callers together. Call `tcp_ack_batch_begin()` and `tcp_ack_batch_end()` around one bounded receive burst. See the [integration guide](doc/instances.md).
+Both features default to off. Enable either one in `lwipopts.h` and rebuild the stack and its callers together.
+
+| Option | How to use it |
+| --- | --- |
+| `LWIP_MULTI_INSTANCE=1` | With the `NO_SYS=1` callback API, create a stack per worker or alternate several on one event loop. Each owns its protocol state, interfaces, timers and, by default, memory pools. |
+| `LWIP_TCP_ACK_BATCH=1` | Call `tcp_ack_batch_begin()` and `tcp_ack_batch_end()` around one bounded receive burst. Ordinary in-order ACKs can share an output packet. Control, loss recovery and closed-window handling remain live. |
+
+Try the [two-stack example](contrib/examples/instances/main.c) on Unix. It transfers four TCP segments across an in-memory link and checks that one cumulative ACK covers them. The same build runs the [parallel worker tests](test/instances/parallel.c).
+
+```sh
+cmake -S test/instances -B build/instances
+cmake --build build/instances
+./build/instances/instance_example
+ctest --test-dir build/instances --output-on-failure
+```
+
+See the [integration guide](doc/instances.md) for owner scopes, packet ownership, timer deadlines, shared memory and teardown. The usual `lwip_init()` and `tcpip_init()` entry points remain available in single-stack builds.
 
 ## Performance
 

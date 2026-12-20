@@ -42,6 +42,9 @@
 
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 /* used by IP4_ADDR_ANY and IP_ADDR_BROADCAST in ip_addr.h */
 const ip_addr_t ip_addr_any = IPADDR4_INIT(IPADDR_ANY);
@@ -259,16 +262,26 @@ ip4addr_aton(const char *cp, ip4_addr_t *addr)
 
 /**
  * Convert numeric IP address into decimal dotted ASCII representation.
- * returns ptr to static buffer; not reentrant!
+ * The buffer is overwritten by the next call on this stack.
  *
  * @param addr ip address in network order to convert
- * @return pointer to a global static (!) buffer that holds the ASCII
- *         representation of addr
+ * @return static buffer in singleton builds. In multi-instance builds the
+ *         selected stack owns the buffer. With no stack selected the buffer
+ *         is thread-local, or NULL on custom ports with no TLS qualifier.
  */
 char *
 ip4addr_ntoa(const ip4_addr_t *addr)
 {
+#if LWIP_MULTI_INSTANCE
+  struct lwip_instance_strings *buffers = lwip_instance_addr_buffers();
+  char *str;
+  if (buffers == NULL) {
+    return NULL;
+  }
+  str = buffers->v4;
+#else
   static char str[IP4ADDR_STRLEN_MAX];
+#endif
   return ip4addr_ntoa_r(addr, str, IP4ADDR_STRLEN_MAX);
 }
 

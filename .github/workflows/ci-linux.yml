@@ -32,7 +32,7 @@ jobs:
         UBSAN_OPTIONS: halt_on_error=1
       run: make -C contrib/ports/unix/check check
 
-    - name: Test TCP ACK batching
+    - name: Test raw instances and ACK batching
       run: |
         cmake -S test/instances -B "${RUNNER_TEMP}/instances" -G Ninja
         cmake --build "${RUNNER_TEMP}/instances"

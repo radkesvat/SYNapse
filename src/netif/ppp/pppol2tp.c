@@ -59,6 +59,9 @@
 #include "lwip/err.h"
 #include "lwip/memp.h"
 #include "lwip/netif.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/instance.h"
+#endif
 #include "lwip/udp.h"
 #include "lwip/snmp.h"
 
@@ -124,6 +127,12 @@ ppp_pcb *pppol2tp_create(struct netif *pppif,
   if (ipaddr == NULL) {
     goto ipaddr_check_failed;
   }
+#if LWIP_MULTI_INSTANCE
+  if (netif != NULL &&
+      (netif->instance != lwip_instance_current() || !netif->generation || netif->removing)) {
+    return NULL;
+  }
+#endif
 
   l2tp = (pppol2tp_pcb *)LWIP_MEMPOOL_ALLOC(PPPOL2TP_PCB);
   if (l2tp == NULL) {

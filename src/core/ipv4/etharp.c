@@ -55,6 +55,7 @@
 #include "lwip/acd.h"
 #include "lwip/prot/iana.h"
 #include "netif/ethernet.h"
+#include "lwip/priv/instance.h"
 
 #include <string.h>
 
@@ -103,11 +104,25 @@ struct etharp_entry {
   u8_t state;
 };
 
+#if LWIP_MULTI_INSTANCE
+struct etharp_instance {
+  struct etharp_entry table[ARP_TABLE_SIZE];
+#if !LWIP_NETIF_HWADDRHINT
+  netif_addr_idx_t cached_entry;
+#endif
+};
+LWIP_INSTANCE_MODULE(etharp, struct etharp_instance);
+#define arp_table (LWIP_INSTANCE_STATE(etharp, struct etharp_instance).table)
+#if !LWIP_NETIF_HWADDRHINT
+#define etharp_cached_entry (LWIP_INSTANCE_STATE(etharp, struct etharp_instance).cached_entry)
+#endif
+#else
 static struct etharp_entry arp_table[ARP_TABLE_SIZE];
 
 #if !LWIP_NETIF_HWADDRHINT
 static netif_addr_idx_t etharp_cached_entry;
 #endif /* !LWIP_NETIF_HWADDRHINT */
+#endif /* LWIP_MULTI_INSTANCE */
 
 /** Try hard to create a new entry - we want the IP address to appear in
     the cache (even if this means removing an active entry or so). */
@@ -561,6 +576,7 @@ etharp_cleanup_netif(struct netif *netif)
 {
   int i;
 
+  LWIP_ASSERT_OWNER(netif);
   for (i = 0; i < ARP_TABLE_SIZE; ++i) {
     u8_t state = arp_table[i].state;
     if ((state != ETHARP_STATE_EMPTY) && (arp_table[i].netif == netif)) {
@@ -647,6 +663,7 @@ etharp_input(struct pbuf *p, struct netif *netif)
   u8_t for_us, from_us;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   LWIP_ERROR("netif != NULL", (netif != NULL), return;);
 
@@ -810,6 +827,7 @@ etharp_output(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr)
   const ip4_addr_t *dst_addr = ipaddr;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
   LWIP_ASSERT("q != NULL", q != NULL);
   LWIP_ASSERT("ipaddr != NULL", ipaddr != NULL);
@@ -953,6 +971,7 @@ etharp_query(struct netif *netif, const ip4_addr_t *ipaddr, struct pbuf *q)
   s16_t i_err;
   netif_addr_idx_t i;
 
+  LWIP_ASSERT_OWNER(netif);
   /* non-unicast address? */
   if (ip4_addr_isany(ipaddr) ||
       ip4_addr_isbroadcast(ipaddr, netif) ||

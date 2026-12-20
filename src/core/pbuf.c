@@ -77,6 +77,9 @@
 #include "lwip/memp.h"
 #include "lwip/sys.h"
 #include "lwip/netif.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 #if LWIP_TCP && TCP_QUEUE_OOSEQ
 #include "lwip/priv/tcp_priv.h"
 #endif
@@ -94,6 +97,51 @@
 static const struct pbuf *
 pbuf_skip_const(const struct pbuf *in, u16_t in_offset, u16_t *out_offset);
 
+#if LWIP_MULTI_INSTANCE
+#if (LWIP_TCP && TCP_QUEUE_OOSEQ && PBUF_POOL_FREE_OOSEQ) ||                                                 \
+    (!LWIP_INSTANCE_SHARED_MEMORY && LWIP_SUPPORT_CUSTOM_PBUF)
+struct pbuf_state {
+#if LWIP_TCP && TCP_QUEUE_OOSEQ && PBUF_POOL_FREE_OOSEQ
+  volatile u8_t ooseq_pending;
+#endif
+#if !LWIP_INSTANCE_SHARED_MEMORY && LWIP_SUPPORT_CUSTOM_PBUF
+  size_t outstanding_custom;
+#endif
+};
+LWIP_INSTANCE_MODULE(pbuf, struct pbuf_state);
+#endif
+
+#if !LWIP_INSTANCE_SHARED_MEMORY
+#if LWIP_SUPPORT_CUSTOM_PBUF
+int
+lwip_instance_pbuf_busy(void)
+{
+  return LWIP_INSTANCE_STATE(pbuf, struct pbuf_state).outstanding_custom != 0;
+}
+#endif
+
+int
+lwip_instance_pbuf_owns(const struct pbuf *p)
+{
+#if LWIP_SUPPORT_CUSTOM_PBUF
+  if ((p->flags & PBUF_FLAG_IS_CUSTOM) != 0) {
+    return ((const struct pbuf_custom *)p)->instance == lwip_instance_current();
+  }
+#endif
+  switch (pbuf_get_allocsrc(p)) {
+  case PBUF_TYPE_ALLOC_SRC_MASK_STD_MEMP_PBUF_POOL:
+    return lwip_instance_memp_owns(MEMP_PBUF_POOL, p);
+  case PBUF_TYPE_ALLOC_SRC_MASK_STD_MEMP_PBUF:
+    return lwip_instance_memp_owns(MEMP_PBUF, p);
+  case PBUF_TYPE_ALLOC_SRC_MASK_STD_HEAP:
+    return lwip_instance_mem_owns(p);
+  default:
+    return 0;
+  }
+}
+#endif /* !LWIP_INSTANCE_SHARED_MEMORY */
+#endif /* LWIP_MULTI_INSTANCE */
+
 #if !LWIP_TCP || !TCP_QUEUE_OOSEQ || !PBUF_POOL_FREE_OOSEQ
 #define PBUF_POOL_IS_EMPTY()
 #else /* !LWIP_TCP || !TCP_QUEUE_OOSEQ || !PBUF_POOL_FREE_OOSEQ */
@@ -110,7 +158,15 @@ pbuf_skip_const(const struct pbuf *in, u16_t in_offset, u16_t *out_offset);
 #endif /* PBUF_POOL_FREE_OOSEQ_QUEUE_CALL */
 #endif /* !NO_SYS */
 
+#if LWIP_MULTI_INSTANCE
+volatile u8_t *
+lwip_instance_ooseq_pending(void)
+{
+  return &LWIP_INSTANCE_STATE(pbuf, struct pbuf_state).ooseq_pending;
+}
+#else
 volatile u8_t pbuf_free_ooseq_pending;
+#endif
 #define PBUF_POOL_IS_EMPTY() pbuf_pool_is_empty()
 
 /**
@@ -380,6 +436,10 @@ pbuf_alloced_custom(pbuf_layer l, u16_t length, pbuf_type type, struct pbuf_cust
     payload = NULL;
   }
   pbuf_init_alloced_pbuf(&p->pbuf, payload, length, length, type, PBUF_FLAG_IS_CUSTOM);
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  p->instance = lwip_instance_current();
+  LWIP_INSTANCE_STATE(pbuf, struct pbuf_state).outstanding_custom++;
+#endif
   return &p->pbuf;
 }
 #endif /* LWIP_SUPPORT_CUSTOM_PBUF */
@@ -408,6 +468,9 @@ pbuf_realloc(struct pbuf *p, u16_t new_len)
   u16_t shrink;
 
   LWIP_ASSERT("pbuf_realloc: p != NULL", p != NULL);
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("pbuf_realloc: foreign buffer", lwip_instance_pbuf_owns(p), return;);
+#endif
 
   /* desired length larger than current length? */
   if (new_len >= p->tot_len) {
@@ -749,6 +812,13 @@ pbuf_free(struct pbuf *p)
   while (p != NULL) {
     LWIP_PBUF_REF_T ref;
     SYS_ARCH_DECL_PROTECT(old_level);
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+    /* Reject before the first reference mutation, including in release builds. */
+    if (!lwip_instance_pbuf_owns(p)) {
+      LWIP_DEBUGF(PBUF_DEBUG | LWIP_DBG_LEVEL_SERIOUS, ("pbuf_free: foreign buffer\n"));
+      break;
+    }
+#endif
     /* Since decrementing ref cannot be guaranteed to be a single machine operation
      * we must protect it. We put the new ref into a local variable to prevent
      * further protection. */
@@ -769,6 +839,9 @@ pbuf_free(struct pbuf *p)
       if ((p->flags & PBUF_FLAG_IS_CUSTOM) != 0) {
         struct pbuf_custom *pc = (struct pbuf_custom *)p;
         LWIP_ASSERT("pc->custom_free_function != NULL", pc->custom_free_function != NULL);
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+        LWIP_INSTANCE_STATE(pbuf, struct pbuf_state).outstanding_custom--;
+#endif
         pc->custom_free_function(p);
       } else
 #endif /* LWIP_SUPPORT_CUSTOM_PBUF */
@@ -834,6 +907,9 @@ pbuf_ref(struct pbuf *p)
 {
   /* pbuf given? */
   if (p != NULL) {
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+    LWIP_ERROR("pbuf_ref: foreign buffer", lwip_instance_pbuf_owns(p), return;);
+#endif
     SYS_ARCH_SET(p->ref, (LWIP_PBUF_REF_T)(p->ref + 1));
     LWIP_ASSERT("pbuf ref overflow", p->ref > 0);
   }
@@ -861,6 +937,9 @@ pbuf_cat(struct pbuf *h, struct pbuf *t)
   LWIP_ERROR("(h != NULL) && (t != NULL) (programmer violates API)",
              ((h != NULL) && (t != NULL)), return;);
   LWIP_ASSERT("Creating an infinite loop", h != t);
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("pbuf_cat: foreign buffer", lwip_instance_pbuf_owns(h) && lwip_instance_pbuf_owns(t), return;);
+#endif
 
   /* proceed to last pbuf of chain */
   for (p = h; p->next != NULL; p = p->next) {
@@ -899,6 +978,9 @@ pbuf_cat(struct pbuf *h, struct pbuf *t)
 void
 pbuf_chain(struct pbuf *h, struct pbuf *t)
 {
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("pbuf_chain: foreign buffer", (h != NULL) && lwip_instance_pbuf_owns(h), return;);
+#endif
   pbuf_cat(h, t);
   /* t is now referenced by h */
   pbuf_ref(t);
@@ -918,6 +1000,9 @@ pbuf_dechain(struct pbuf *p)
 {
   struct pbuf *q;
   u8_t tail_gone = 1;
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
+  LWIP_ERROR("pbuf_dechain: foreign buffer", lwip_instance_pbuf_owns(p), return NULL;);
+#endif
   /* tail */
   q = p->next;
   /* pbuf has successor in chain? */

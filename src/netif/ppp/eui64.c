@@ -40,17 +40,23 @@
 
 #include "netif/ppp/ppp_impl.h"
 #include "netif/ppp/eui64.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 /*
  * eui64_ntoa - Make an ascii representation of an interface identifier
  */
 char *eui64_ntoa(eui64_t e) {
-    static char buf[20];
+#if LWIP_MULTI_INSTANCE
+  char *buf = LWIP_INSTANCE_STRINGS.eui;
+#else
+  static char buf[20];
+#endif
 
-    sprintf(buf, "%02x%02x:%02x%02x:%02x%02x:%02x%02x",
-	     e.e8[0], e.e8[1], e.e8[2], e.e8[3], 
-	     e.e8[4], e.e8[5], e.e8[6], e.e8[7]);
-    return buf;
+  sprintf(buf, "%02x%02x:%02x%02x:%02x%02x:%02x%02x", e.e8[0], e.e8[1], e.e8[2], e.e8[3], e.e8[4], e.e8[5],
+          e.e8[6], e.e8[7]);
+  return buf;
 }
 
 #endif /* PPP_SUPPORT && PPP_IPV6_SUPPORT */

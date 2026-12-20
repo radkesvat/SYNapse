@@ -42,6 +42,7 @@
 #include "lwip/opt.h"
 
 #include "lwip/timeouts.h"
+#include "lwip/priv/instance.h"
 #include "lwip/priv/tcp_priv.h"
 
 #include "lwip/def.h"
@@ -118,10 +119,56 @@ const int lwip_num_cyclic_timers = LWIP_ARRAYSIZE(lwip_cyclic_timers);
 
 #if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
 
-/** The one and only timeout list */
+#if LWIP_MULTI_INSTANCE
+struct timeouts_state {
+  struct sys_timeo *head;
+  u32_t due;
+#if LWIP_TCP
+  int tcp_active;
+#endif
+#if LWIP_INSTANCE_SHARED_MEMORY
+  /* A busy neighbor must never consume the space reserved for this
+   * stack's cyclic timers, even when packet memory is shared. */
+  struct sys_timeo storage[MEMP_NUM_SYS_TIMEOUT];
+  struct sys_timeo *available;
+#endif
+};
+LWIP_INSTANCE_MODULE(timeouts, struct timeouts_state);
+#define TIMEOUTS_STATE LWIP_INSTANCE_STATE(timeouts, struct timeouts_state)
+#define next_timeout (TIMEOUTS_STATE.head)
+#define current_timeout_due_time (TIMEOUTS_STATE.due)
+#define tcpip_tcp_timer_active (TIMEOUTS_STATE.tcp_active)
+#else
 static struct sys_timeo *next_timeout;
-
 static u32_t current_timeout_due_time;
+#if LWIP_TCP
+static int tcpip_tcp_timer_active;
+#endif
+#endif
+
+#if LWIP_INSTANCE_SHARED_MEMORY
+static struct sys_timeo *
+timeout_alloc(void)
+{
+  struct timeouts_state *state = &TIMEOUTS_STATE;
+  struct sys_timeo *item = state->available;
+  if (item != NULL) {
+    state->available = item->next;
+  }
+  return item;
+}
+
+static void
+timeout_free(struct sys_timeo *item)
+{
+  struct timeouts_state *state = &TIMEOUTS_STATE;
+  item->next = state->available;
+  state->available = item;
+}
+#else
+#define timeout_alloc() ((struct sys_timeo *)memp_malloc(MEMP_SYS_TIMEOUT))
+#define timeout_free(item) memp_free(MEMP_SYS_TIMEOUT, (item))
+#endif
 
 #if LWIP_TESTMODE
 struct sys_timeo**
@@ -132,9 +179,6 @@ sys_timeouts_get_next_timeout(void)
 #endif
 
 #if LWIP_TCP
-/** global variable that shows if the tcp timer is currently scheduled or not */
-static int tcpip_tcp_timer_active;
-
 /**
  * Timer callback function that calls tcp_tmr() and reschedules itself.
  *
@@ -176,7 +220,7 @@ tcp_timer_needed(void)
 }
 #endif /* LWIP_TCP */
 
-static void
+static err_t
 #if LWIP_DEBUG_TIMERNAMES
 sys_timeout_abs(u32_t abs_time, sys_timeout_handler handler, void *arg, const char *handler_name)
 #else /* LWIP_DEBUG_TIMERNAMES */
@@ -185,10 +229,9 @@ sys_timeout_abs(u32_t abs_time, sys_timeout_handler handler, void *arg)
 {
   struct sys_timeo *timeout, *t;
 
-  timeout = (struct sys_timeo *)memp_malloc(MEMP_SYS_TIMEOUT);
+  timeout = timeout_alloc();
   if (timeout == NULL) {
-    LWIP_ASSERT("sys_timeout: timeout != NULL, pool MEMP_SYS_TIMEOUT is empty", timeout != NULL);
-    return;
+    return ERR_MEM;
   }
 
   timeout->next = NULL;
@@ -204,7 +247,7 @@ sys_timeout_abs(u32_t abs_time, sys_timeout_handler handler, void *arg)
 
   if (next_timeout == NULL) {
     next_timeout = timeout;
-    return;
+    return ERR_OK;
   }
   if (TIME_LESS_THAN(timeout->time, next_timeout->time)) {
     timeout->next = next_timeout;
@@ -218,7 +261,28 @@ sys_timeout_abs(u32_t abs_time, sys_timeout_handler handler, void *arg)
       }
     }
   }
+  return ERR_OK;
 }
+
+#if LWIP_MULTI_INSTANCE
+err_t
+sys_timeout_try(u32_t msecs, sys_timeout_handler handler, void *arg)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (!handler || (msecs > LWIP_UINT32_MAX / 4)) {
+    return ERR_ARG;
+  }
+  if (lwip_instance_releasing()) {
+    return ERR_CLSD;
+  }
+  return sys_timeout_abs((u32_t)(sys_now() + msecs), handler, arg
+#if LWIP_DEBUG_TIMERNAMES
+                         ,
+                         "sys_timeout_try"
+#endif
+  );
+}
+#endif
 
 /**
  * Timer callback function that calls cyclic->handler() and reschedules itself.
@@ -233,6 +297,7 @@ lwip_cyclic_timer(void *arg)
 {
   u32_t now;
   u32_t next_timeout_time;
+  err_t err;
   const struct lwip_cyclic_timer *cyclic = (const struct lwip_cyclic_timer *)arg;
 
 #if LWIP_DEBUG_TIMERNAMES
@@ -245,25 +310,33 @@ lwip_cyclic_timer(void *arg)
   if (TIME_LESS_THAN(next_timeout_time, now)) {
     /* timer would immediately expire again -> "overload" -> restart without any correction */
 #if LWIP_DEBUG_TIMERNAMES
-    sys_timeout_abs((u32_t)(now + cyclic->interval_ms), lwip_cyclic_timer, arg, cyclic->handler_name);
+    err = sys_timeout_abs((u32_t)(now + cyclic->interval_ms), lwip_cyclic_timer, arg, cyclic->handler_name);
 #else
-    sys_timeout_abs((u32_t)(now + cyclic->interval_ms), lwip_cyclic_timer, arg);
+    err = sys_timeout_abs((u32_t)(now + cyclic->interval_ms), lwip_cyclic_timer, arg);
 #endif
 
   } else {
     /* correct cyclic interval with handler execution delay and sys_check_timeouts jitter */
 #if LWIP_DEBUG_TIMERNAMES
-    sys_timeout_abs(next_timeout_time, lwip_cyclic_timer, arg, cyclic->handler_name);
+    err = sys_timeout_abs(next_timeout_time, lwip_cyclic_timer, arg, cyclic->handler_name);
 #else
-    sys_timeout_abs(next_timeout_time, lwip_cyclic_timer, arg);
+    err = sys_timeout_abs(next_timeout_time, lwip_cyclic_timer, arg);
 #endif
   }
+  LWIP_ASSERT("sys_timeout: pool MEMP_SYS_TIMEOUT is empty", err == ERR_OK);
+  LWIP_UNUSED_ARG(err);
 }
 
 /** Initialize this module */
 void sys_timeouts_init(void)
 {
   size_t i;
+#if LWIP_INSTANCE_SHARED_MEMORY
+  struct timeouts_state *state = &TIMEOUTS_STATE;
+  for (i = 0; i < LWIP_ARRAYSIZE(state->storage); ++i) {
+    timeout_free(&state->storage[i]);
+  }
+#endif
   /* tcp_tmr() at index 0 is started on demand */
   for (i = (LWIP_TCP ? 1 : 0); i < LWIP_ARRAYSIZE(lwip_cyclic_timers); i++) {
     /* we have to cast via size_t to get rid of const warning
@@ -291,6 +364,7 @@ sys_timeout(u32_t msecs, sys_timeout_handler handler, void *arg)
 #endif /* LWIP_DEBUG_TIMERNAMES */
 {
   u32_t next_timeout_time;
+  err_t err;
 
   LWIP_ASSERT_CORE_LOCKED();
 
@@ -299,10 +373,12 @@ sys_timeout(u32_t msecs, sys_timeout_handler handler, void *arg)
   next_timeout_time = (u32_t)(sys_now() + msecs); /* overflow handled by TIME_LESS_THAN macro */
 
 #if LWIP_DEBUG_TIMERNAMES
-  sys_timeout_abs(next_timeout_time, handler, arg, handler_name);
+  err = sys_timeout_abs(next_timeout_time, handler, arg, handler_name);
 #else
-  sys_timeout_abs(next_timeout_time, handler, arg);
+  err = sys_timeout_abs(next_timeout_time, handler, arg);
 #endif
+  LWIP_ASSERT("sys_timeout: pool MEMP_SYS_TIMEOUT is empty", err == ERR_OK);
+  LWIP_UNUSED_ARG(err);
 }
 
 /**
@@ -333,26 +409,15 @@ sys_untimeout(sys_timeout_handler handler, void *arg)
       } else {
         prev_t->next = t->next;
       }
-      memp_free(MEMP_SYS_TIMEOUT, t);
+      timeout_free(t);
       return;
     }
   }
   return;
 }
 
-/**
- * @ingroup lwip_nosys
- * Handle timeouts for NO_SYS==1 (i.e. without using
- * tcpip_thread/sys_timeouts_mbox_fetch(). Uses sys_now() to call timeout
- * handler functions when timeouts expire.
- *
- * Must be called periodically from your main loop.
- *
- * @return the time left before the next timeout is due. If no timeouts are
- * enqueued, returns 0xffffffff
- */
-u32_t
-sys_check_timeouts(void)
+static u32_t
+check_timeouts(unsigned *remaining)
 {
   u32_t now;
 
@@ -379,6 +444,12 @@ sys_check_timeouts(void)
       return ret;
     }
 
+    if (remaining != NULL) {
+      if (*remaining == 0) {
+        return 0;
+      }
+      --*remaining;
+    }
     /* Timeout has expired */
     next_timeout = tmptimeout->next;
     handler = tmptimeout->h;
@@ -390,7 +461,7 @@ sys_check_timeouts(void)
                                  tmptimeout->handler_name, sys_now() - tmptimeout->time, arg));
     }
 #endif /* LWIP_DEBUG_TIMERNAMES */
-    memp_free(MEMP_SYS_TIMEOUT, tmptimeout);
+    timeout_free(tmptimeout);
     if (handler != NULL) {
       handler(arg);
     }
@@ -399,6 +470,43 @@ sys_check_timeouts(void)
     /* Repeat until all expired timers have been called */
   } while (1);
 }
+
+/**
+ * @ingroup lwip_nosys
+ * Handle timeouts for NO_SYS==1 (i.e. without using
+ * tcpip_thread/sys_timeouts_mbox_fetch(). Uses sys_now() to call timeout
+ * handler functions when timeouts expire.
+ *
+ * Must be called periodically from your main loop.
+ *
+ * @return the time left before the next timeout is due. If no timeouts are
+ * enqueued, returns 0xffffffff
+ */
+u32_t
+sys_check_timeouts(void)
+{
+  return check_timeouts(NULL);
+}
+
+#if LWIP_MULTI_INSTANCE
+unsigned
+lwip_timeouts_poll(unsigned budget)
+{
+  unsigned remaining = budget;
+  check_timeouts(&remaining);
+  return budget - remaining;
+}
+
+void
+lwip_timeouts_cleanup(void)
+{
+  while (next_timeout != NULL) {
+    struct sys_timeo *item = next_timeout;
+    next_timeout = item->next;
+    timeout_free(item);
+  }
+}
+#endif
 
 /** Rebase the timeout times to the current time.
  * This is necessary if sys_check_timeouts() hasn't been called for a long

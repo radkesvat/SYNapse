@@ -62,6 +62,7 @@
 /* #include "lwip/udp.h" */
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
+#include "lwip/priv/instance.h"
 #include "lwip/autoip.h"
 #include "lwip/acd.h"
 #include "lwip/etharp.h"
@@ -98,6 +99,7 @@ void
 autoip_set_struct(struct netif *netif, struct autoip *autoip)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
   LWIP_ASSERT("autoip != NULL", autoip != NULL);
   LWIP_ASSERT("netif already has a struct autoip set",
@@ -119,12 +121,38 @@ void
 autoip_remove_struct(struct netif *netif)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ASSERT("netif != NULL", netif != NULL);
   LWIP_ASSERT("netif has no struct autoip set",
               netif_autoip_data(netif) != NULL);
 
+#if LWIP_MULTI_INSTANCE
+  /* The ACD registration survives autoip_stop(). A client supplied by
+   * autoip_set_struct() may never have started. */
+  if (netif_autoip_data(netif)->acd.acd_conflict_callback != NULL) {
+    acd_remove(netif, &netif_autoip_data(netif)->acd);
+  }
+#endif
   netif_set_client_data(netif, LWIP_NETIF_CLIENT_DATA_INDEX_AUTOIP, NULL);
 }
+
+#if LWIP_MULTI_INSTANCE
+/** Detach the AutoIP client before its interface or instance is reclaimed. */
+void
+autoip_cleanup(struct netif *netif)
+{
+  struct autoip *autoip = netif_autoip_data(netif);
+  if (autoip != NULL) {
+    if (autoip->state != AUTOIP_STATE_OFF) {
+      autoip_stop(netif);
+    }
+    autoip_remove_struct(netif);
+    if (autoip->heap_owned) {
+      mem_free(autoip);
+    }
+  }
+}
+#endif
 
 /** Restart AutoIP client and check the next address (conflict detected)
  *
@@ -247,6 +275,7 @@ autoip_start(struct netif *netif)
   err_t result = ERR_OK;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   LWIP_ERROR("netif is not up, old style port?", netif_is_up(netif), return ERR_ARG;);
 
   if (autoip == NULL) {
@@ -260,6 +289,9 @@ autoip_start(struct netif *netif)
       return ERR_MEM;
     }
     /* store this AutoIP client in the netif */
+#if LWIP_MULTI_INSTANCE
+    autoip->heap_owned = 1;
+#endif
     netif_set_client_data(netif, LWIP_NETIF_CLIENT_DATA_INDEX_AUTOIP, autoip);
     LWIP_DEBUGF(AUTOIP_DEBUG | LWIP_DBG_TRACE, ("autoip_start(): allocated autoip\n"));
   }
@@ -343,6 +375,7 @@ autoip_stop(struct netif *netif)
   struct autoip *autoip = netif_autoip_data(netif);
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
   if (autoip != NULL) {
     autoip->state = AUTOIP_STATE_OFF;
     if (ip4_addr_islinklocal(netif_ip4_addr(netif))) {

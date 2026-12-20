@@ -88,7 +88,9 @@
 #include "lwip/timeouts.h"
 #include <string.h>
 
-#if LWIP_NUM_NETIF_CLIENT_DATA
+#if LWIP_NUM_NETIF_CLIENT_DATA && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS)
+
+#include "lwip/priv/instance.h"
 
 /* Define those to better describe your network interface. */
 #define IFNAME0 'b'
@@ -98,6 +100,9 @@ struct bridgeif_private_s;
 typedef struct bridgeif_port_private_s {
   struct bridgeif_private_s *bridge;
   struct netif *port_netif;
+#if LWIP_MULTI_INSTANCE
+  netif_input_fn original_input;
+#endif
   u8_t port_num;
 } bridgeif_port_t;
 
@@ -108,6 +113,9 @@ typedef struct bridgeif_fdb_static_entry_s {
 } bridgeif_fdb_static_entry_t;
 
 typedef struct bridgeif_private_s {
+#if LWIP_MULTI_INSTANCE
+  struct bridgeif_private_s *next;
+#endif
   struct netif     *netif;
   struct eth_addr   ethaddr;
   u8_t              max_ports;
@@ -120,7 +128,23 @@ typedef struct bridgeif_private_s {
 } bridgeif_private_t;
 
 /* netif data index to get the bridge on input */
+#if LWIP_MULTI_INSTANCE
+struct bridgeif_instance {
+  bridgeif_private_t *head;
+  u8_t client_id;
+};
+
+static void
+bridgeif_instance_init(void *state)
+{
+  ((struct bridgeif_instance *)state)->client_id = 0xff;
+}
+LWIP_INSTANCE_MODULE_INIT(bridgeif, struct bridgeif_instance, bridgeif_instance_init);
+#define BRIDGEIF_STORAGE LWIP_INSTANCE_STATE(bridgeif, struct bridgeif_instance)
+#define bridgeif_netif_client_id (BRIDGEIF_STORAGE.client_id)
+#else
 static u8_t bridgeif_netif_client_id = 0xff;
+#endif
 
 /**
  * @ingroup bridgeif
@@ -138,6 +162,7 @@ bridgeif_fdb_add(struct netif *bridgeif, const struct eth_addr *addr, bridgeif_p
   bridgeif_private_t *br;
   BRIDGEIF_DECL_PROTECT(lev);
   LWIP_ASSERT("invalid netif", bridgeif != NULL);
+  LWIP_ASSERT_OWNER(bridgeif);
   br = (bridgeif_private_t *)bridgeif->state;
   LWIP_ASSERT("invalid state", br != NULL);
 
@@ -171,6 +196,7 @@ bridgeif_fdb_remove(struct netif *bridgeif, const struct eth_addr *addr)
   bridgeif_private_t *br;
   BRIDGEIF_DECL_PROTECT(lev);
   LWIP_ASSERT("invalid netif", bridgeif != NULL);
+  LWIP_ASSERT_OWNER(bridgeif);
   br = (bridgeif_private_t *)bridgeif->state;
   LWIP_ASSERT("invalid state", br != NULL);
 
@@ -480,6 +506,10 @@ bridgeif_init(struct netif *netif)
   MIB2_INIT_NETIF(netif, snmp_ifType_ethernet_csmacd, 0);
 
   netif->state = br;
+#if LWIP_MULTI_INSTANCE
+  br->next = BRIDGEIF_STORAGE.head;
+  BRIDGEIF_STORAGE.head = br;
+#endif
   netif->name[0] = IFNAME0;
   netif->name[1] = IFNAME1;
   /* We directly use etharp_output() here to save a function call.
@@ -537,6 +567,16 @@ bridgeif_add_port(struct netif *bridgeif, struct netif *portif)
   LWIP_ASSERT("bridgeif->state != NULL", bridgeif->state != NULL);
   LWIP_ASSERT("portif != NULL", portif != NULL);
 
+#if LWIP_MULTI_INSTANCE
+  /* The bridge and port retain pointers to each other until removal. */
+  if (bridgeif->instance != lwip_instance_current() || portif->instance != bridgeif->instance) {
+    return ERR_ARG;
+  }
+  if (!bridgeif->generation || !portif->generation || bridgeif->removing || portif->removing ||
+      lwip_instance_releasing()) {
+    return ERR_IF;
+  }
+#endif
   if (!(portif->flags & NETIF_FLAG_ETHARP) || !(portif->flags & NETIF_FLAG_ETHERNET)) {
     /* can only add ETHERNET/ETHARP interfaces */
     return ERR_VAL;
@@ -554,6 +594,9 @@ bridgeif_add_port(struct netif *bridgeif, struct netif *portif)
   br->num_ports++;
 
   /* let the port call us on input */
+#if LWIP_MULTI_INSTANCE
+  port->original_input = portif->input;
+#endif
 #if BRIDGEIF_PORT_NETIFS_OUTPUT_DIRECT
   portif->input = bridgeif_input;
 #else
@@ -563,8 +606,59 @@ bridgeif_add_port(struct netif *bridgeif, struct netif *portif)
   netif_set_client_data(portif, bridgeif_netif_client_id, port);
   /* remove ETHARP flag to prevent sending report events on netif-up */
   netif_clear_flags(portif, NETIF_FLAG_ETHARP);
+#if LWIP_MULTI_INSTANCE && LWIP_IPV4 && LWIP_ARP
+  /* netif_set_down() skips ARP once the flag is clear. Pending resolutions
+   * must release the port before it can be detached from a live bridge. */
+  etharp_cleanup_netif(portif);
+#endif
 
   return ERR_OK;
 }
 
-#endif /* LWIP_NUM_NETIF_CLIENT_DATA */
+#if LWIP_MULTI_INSTANCE
+/* Keep the remaining port numbers stable. Forwarding entries use bit masks
+ * indexed by the original port number and already skip detached ports. */
+static void
+bridgeif_detach_port(bridgeif_port_t *port)
+{
+  struct netif *portif = port->port_netif;
+  if (portif != NULL) {
+    portif->input = port->original_input;
+    netif_set_client_data(portif, bridgeif_netif_client_id, NULL);
+    netif_set_flags(portif, NETIF_FLAG_ETHARP);
+    port->port_netif = NULL;
+  }
+}
+
+/** Unlink both directions before the removed interface can be freed. */
+void
+bridgeif_cleanup(struct netif *netif)
+{
+  bridgeif_private_t **link = &BRIDGEIF_STORAGE.head;
+  if (bridgeif_netif_client_id != 0xff) {
+    bridgeif_port_t *port = (bridgeif_port_t *)netif_get_client_data(netif, bridgeif_netif_client_id);
+    if (port != NULL) {
+      bridgeif_detach_port(port);
+    }
+  }
+  while (*link != NULL) {
+    bridgeif_private_t *br = *link;
+    u8_t i;
+    if (br->netif != netif) {
+      link = &br->next;
+      continue;
+    }
+    *link = br->next;
+    netif->linkoutput = NULL;
+    netif->state = NULL;
+    for (i = 0; i < br->num_ports; i++) {
+      bridgeif_detach_port(&br->ports[i]);
+    }
+    bridgeif_fdb_free(br->fdbd);
+    mem_free(br);
+    break;
+  }
+}
+#endif
+
+#endif /* LWIP_NUM_NETIF_CLIENT_DATA && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS) */

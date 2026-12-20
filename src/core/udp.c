@@ -46,6 +46,7 @@
  */
 
 #include "lwip/opt.h"
+#include "lwip/priv/instance.h"
 
 #if LWIP_UDP /* don't build if not configured for use in lwipopts.h */
 
@@ -74,11 +75,26 @@
 #endif
 
 /* last local UDP port */
+#if LWIP_MULTI_INSTANCE
+struct udp_instance {
+  struct udp_pcb *pcbs;
+  u16_t port;
+};
+LWIP_INSTANCE_MODULE(udp, struct udp_instance);
+#define udp_port (LWIP_INSTANCE_STATE(udp, struct udp_instance).port)
+
+struct udp_pcb **
+lwip_instance_udp_pcbs(void)
+{
+  return &LWIP_INSTANCE_STATE(udp, struct udp_instance).pcbs;
+}
+#else
 static u16_t udp_port = UDP_LOCAL_PORT_RANGE_START;
 
 /* The list of UDP PCBs */
 /* exported in udp.h (was static) */
 struct udp_pcb *udp_pcbs;
+#endif
 
 /**
  * Initialize this module.
@@ -86,6 +102,9 @@ struct udp_pcb *udp_pcbs;
 void
 udp_init(void)
 {
+#if LWIP_MULTI_INSTANCE
+  udp_port = UDP_LOCAL_PORT_RANGE_START;
+#endif
 #ifdef LWIP_RAND
   udp_port = UDP_ENSURE_LOCAL_PORT_RANGE(LWIP_RAND());
 #endif /* LWIP_RAND */
@@ -203,6 +222,7 @@ udp_input(struct pbuf *p, struct netif *inp)
   LWIP_UNUSED_ARG(inp);
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(inp);
 
   LWIP_ASSERT("udp_input: invalid pbuf", p != NULL);
   LWIP_ASSERT("udp_input: invalid netif", inp != NULL);
@@ -488,6 +508,7 @@ chkerr:
 err_t
 udp_send(struct udp_pcb *pcb, struct pbuf *p)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ERROR("udp_send: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("udp_send: invalid pbuf", p != NULL, return ERR_ARG);
 
@@ -507,6 +528,7 @@ err_t
 udp_send_chksum(struct udp_pcb *pcb, struct pbuf *p,
                 u8_t have_chksum, u16_t chksum)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ERROR("udp_send_chksum: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("udp_send_chksum: invalid pbuf", p != NULL, return ERR_ARG);
 
@@ -555,6 +577,7 @@ udp_sendto_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst_ip,
 #endif /* LWIP_CHECKSUM_ON_COPY && CHECKSUM_GEN_UDP */
   struct netif *netif;
 
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ERROR("udp_sendto: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto: invalid pbuf", p != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto: invalid dst_ip", dst_ip != NULL, return ERR_ARG);
@@ -659,10 +682,12 @@ udp_sendto_if_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst_i
 #endif /* LWIP_CHECKSUM_ON_COPY && CHECKSUM_GEN_UDP */
   const ip_addr_t *src_ip;
 
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ERROR("udp_sendto_if: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if: invalid pbuf", p != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if: invalid dst_ip", dst_ip != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if: invalid netif", netif != NULL, return ERR_ARG);
+  LWIP_ASSERT_OWNER(netif);
 
   if (!IP_ADDR_PCB_VERSION_MATCH(pcb, dst_ip)) {
     return ERR_VAL;
@@ -739,12 +764,20 @@ udp_sendto_if_src_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *d
   u8_t ttl;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("udp_sendto_if_src: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if_src: invalid pbuf", p != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if_src: invalid dst_ip", dst_ip != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if_src: invalid src_ip", src_ip != NULL, return ERR_ARG);
   LWIP_ERROR("udp_sendto_if_src: invalid netif", netif != NULL, return ERR_ARG);
+#if LWIP_MULTI_INSTANCE
+  if (netif->instance != lwip_instance_current() || !LWIP_PCB_BINDING_VALID(pcb) ||
+      (pcb->netif_idx != NETIF_NO_INDEX &&
+       (pcb->netif_idx != netif_get_index(netif) || pcb->netif_generation != netif->generation))) {
+    return ERR_IF;
+  }
+#endif
 
   if (!IP_ADDR_PCB_VERSION_MATCH(pcb, src_ip) ||
       !IP_ADDR_PCB_VERSION_MATCH(pcb, dst_ip)) {
@@ -960,6 +993,13 @@ udp_bind(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 #endif /* LWIP_IPV6 && LWIP_IPV6_SCOPES */
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
+  LWIP_ERROR("udp_bind: invalid pcb", pcb != NULL, return ERR_ARG);
+#if LWIP_MULTI_INSTANCE
+  if (!LWIP_PCB_BINDING_VALID(pcb) || lwip_instance_releasing()) {
+    return ERR_IF;
+  }
+#endif
 
 #if LWIP_IPV4
   /* Don't propagate NULL pointer (IPv4 ANY) to subsequent functions */
@@ -969,8 +1009,6 @@ udp_bind(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 #else /* LWIP_IPV4 */
   LWIP_ERROR("udp_bind: invalid ipaddr", ipaddr != NULL, return ERR_ARG);
 #endif /* LWIP_IPV4 */
-
-  LWIP_ERROR("udp_bind: invalid pcb", pcb != NULL, return ERR_ARG);
 
   LWIP_DEBUGF(UDP_DEBUG | LWIP_DBG_TRACE, ("udp_bind(ipaddr = "));
   ip_addr_debug_print(UDP_DEBUG | LWIP_DBG_TRACE, ipaddr);
@@ -1052,6 +1090,18 @@ udp_bind(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
   return ERR_OK;
 }
 
+#if LWIP_MULTI_INSTANCE
+err_t
+udp_bind_netif_checked(struct udp_pcb *pcb, const struct netif *netif)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb == NULL || pcb->instance != lwip_instance_current()) {
+    return ERR_ARG;
+  }
+  return lwip_netif_bind(netif, &pcb->netif_idx, &pcb->netif_generation);
+}
+#endif
+
 /**
  * @ingroup udp_raw
  * Bind an UDP PCB to a specific netif.
@@ -1067,6 +1117,9 @@ udp_bind(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 void
 udp_bind_netif(struct udp_pcb *pcb, const struct netif *netif)
 {
+#if LWIP_MULTI_INSTANCE
+  (void)udp_bind_netif_checked(pcb, netif);
+#else
   LWIP_ASSERT_CORE_LOCKED();
 
   if (netif != NULL) {
@@ -1074,6 +1127,7 @@ udp_bind_netif(struct udp_pcb *pcb, const struct netif *netif)
   } else {
     pcb->netif_idx = NETIF_NO_INDEX;
   }
+#endif
 }
 
 /**
@@ -1099,9 +1153,15 @@ udp_connect(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
   struct udp_pcb *ipcb;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("udp_connect: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("udp_connect: invalid ipaddr", ipaddr != NULL, return ERR_ARG);
+#if LWIP_MULTI_INSTANCE
+  if (!LWIP_PCB_BINDING_VALID(pcb) || lwip_instance_releasing()) {
+    return ERR_IF;
+  }
+#endif
 
   if (pcb->local_port == 0) {
     err_t err = udp_bind(pcb, &pcb->local_ip, pcb->local_port);
@@ -1152,6 +1212,7 @@ void
 udp_disconnect(struct udp_pcb *pcb)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("udp_disconnect: invalid pcb", pcb != NULL, return);
 
@@ -1167,6 +1228,9 @@ udp_disconnect(struct udp_pcb *pcb)
 #endif
   pcb->remote_port = 0;
   pcb->netif_idx = NETIF_NO_INDEX;
+#if LWIP_MULTI_INSTANCE
+  pcb->netif_generation = 0;
+#endif
   /* mark PCB as unconnected */
   udp_clear_flags(pcb, UDP_FLAGS_CONNECTED);
 }
@@ -1184,6 +1248,7 @@ void
 udp_recv(struct udp_pcb *pcb, udp_recv_fn recv, void *recv_arg)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("udp_recv: invalid pcb", pcb != NULL, return);
 
@@ -1207,6 +1272,7 @@ udp_remove(struct udp_pcb *pcb)
   struct udp_pcb *pcb2;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("udp_remove: invalid pcb", pcb != NULL, return);
 
@@ -1247,6 +1313,11 @@ udp_new(void)
   struct udp_pcb *pcb;
 
   LWIP_ASSERT_CORE_LOCKED();
+#if LWIP_MULTI_INSTANCE
+  if (lwip_instance_releasing()) {
+    return NULL;
+  }
+#endif
 
   pcb = (struct udp_pcb *)memp_malloc(MEMP_UDP_PCB);
   /* could allocate UDP PCB? */
@@ -1256,6 +1327,9 @@ udp_new(void)
      * (recommended as default by RFC 3828). */
     /* initialize PCB to all zeroes */
     memset(pcb, 0, sizeof(struct udp_pcb));
+#if LWIP_MULTI_INSTANCE
+    pcb->instance = lwip_instance_current();
+#endif
     pcb->ttl = UDP_TTL;
 #if LWIP_MULTICAST_TX_OPTIONS
     udp_set_multicast_ttl(pcb, UDP_TTL);
@@ -1299,18 +1373,42 @@ udp_new_ip_type(u8_t type)
   return pcb;
 }
 
+#if LWIP_MULTI_INSTANCE
+int
+udp_netif_can_remove(const struct netif *netif)
+{
+  const struct udp_pcb *pcb;
+  for (pcb = udp_pcbs; pcb != NULL; pcb = pcb->next) {
+    if (LWIP_PCB_ON_NETIF(pcb, netif)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+#endif
+
 /** This function is called from netif.c when address is changed
  *
  * @param old_addr IP address of the netif before change
  * @param new_addr IP address of the netif after change
  */
+#if LWIP_MULTI_INSTANCE
+void
+udp_netif_ip_addr_changed(const struct netif *netif, const ip_addr_t *old_addr, const ip_addr_t *new_addr)
+#else
 void udp_netif_ip_addr_changed(const ip_addr_t *old_addr, const ip_addr_t *new_addr)
+#endif
 {
   struct udp_pcb *upcb;
 
   if (!ip_addr_isany(old_addr) && !ip_addr_isany(new_addr)) {
     for (upcb = udp_pcbs; upcb != NULL; upcb = upcb->next) {
       /* PCB bound to current local interface address? */
+#if LWIP_MULTI_INSTANCE
+      if (LWIP_PCB_BOUND(upcb) && !LWIP_PCB_ON_NETIF(upcb, netif)) {
+        continue;
+      }
+#endif
       if (ip_addr_eq(&upcb->local_ip, old_addr)) {
         /* The PCB is bound to the old ipaddr and
          * is set to bound to the new one instead */

@@ -66,6 +66,10 @@ struct dhcp6
   u8_t tries;
   /** if request config is triggered while another action is active, this keeps track of it */
   u8_t request_config_pending;
+#if LWIP_MULTI_INSTANCE
+  /** Storage registered through dhcp6_set_struct() remains caller-owned. */
+  u8_t heap_owned;
+#endif
   /** #ticks with period DHCP6_TIMER_MSECS for request timeout */
   u16_t request_timeout;
 #if LWIP_IPV6_DHCP6_STATEFUL

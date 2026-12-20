@@ -68,8 +68,11 @@
 
 #include "netif/lowpan6_ble.h"
 
-#if LWIP_IPV6
+#if LWIP_IPV6 && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS)
 
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 #include "lwip/ip.h"
 #include "lwip/pbuf.h"
 #include "lwip/ip_addr.h"
@@ -82,15 +85,33 @@
 
 #include <string.h>
 
+/* All RFC7668 interfaces on a stack share the local and peer addresses. */
+#if LWIP_MULTI_INSTANCE
+struct lowpan6_ble_instance {
+  struct lowpan6_link_addr local;
+  struct lowpan6_link_addr peer;
 #if LWIP_6LOWPAN_NUM_CONTEXTS > 0
-/** context memory, containing IPv6 addresses */
-static ip6_addr_t rfc7668_context[LWIP_6LOWPAN_NUM_CONTEXTS];
-#else
-#define rfc7668_context NULL
+  ip6_addr_t contexts[LWIP_6LOWPAN_NUM_CONTEXTS];
 #endif
-
+};
+LWIP_INSTANCE_MODULE(lowpan6_ble, struct lowpan6_ble_instance);
+#define RFC7668_STORAGE LWIP_INSTANCE_STATE(lowpan6_ble, struct lowpan6_ble_instance)
+#define rfc7668_local_addr (RFC7668_STORAGE.local)
+#define rfc7668_peer_addr (RFC7668_STORAGE.peer)
+#if LWIP_6LOWPAN_NUM_CONTEXTS > 0
+#define rfc7668_context (RFC7668_STORAGE.contexts)
+#endif
+#else
+#if LWIP_6LOWPAN_NUM_CONTEXTS > 0
+static ip6_addr_t rfc7668_context[LWIP_6LOWPAN_NUM_CONTEXTS];
+#endif
 static struct lowpan6_link_addr rfc7668_local_addr;
 static struct lowpan6_link_addr rfc7668_peer_addr;
+#endif /* LWIP_MULTI_INSTANCE */
+
+#if LWIP_6LOWPAN_NUM_CONTEXTS == 0
+#define rfc7668_context NULL
+#endif
 
 /**
  * @ingroup rfc7668if
@@ -175,7 +196,6 @@ rfc7668_set_addr(struct lowpan6_link_addr *addr, const u8_t *in_addr, size_t in_
 err_t
 rfc7668_set_local_addr_eui64(struct netif *netif, const u8_t *local_addr, size_t local_addr_len)
 {
-  /* netif not used for now, the address is stored globally... */
   LWIP_UNUSED_ARG(netif);
   return rfc7668_set_addr(&rfc7668_local_addr, local_addr, local_addr_len, 0, 0);
 }
@@ -186,7 +206,6 @@ rfc7668_set_local_addr_eui64(struct netif *netif, const u8_t *local_addr, size_t
 err_t
 rfc7668_set_local_addr_mac48(struct netif *netif, const u8_t *local_addr, size_t local_addr_len, int is_public_addr)
 {
-  /* netif not used for now, the address is stored globally... */
   LWIP_UNUSED_ARG(netif);
   return rfc7668_set_addr(&rfc7668_local_addr, local_addr, local_addr_len, 1, is_public_addr);
 }
@@ -197,7 +216,6 @@ rfc7668_set_local_addr_mac48(struct netif *netif, const u8_t *local_addr, size_t
 err_t
 rfc7668_set_peer_addr_eui64(struct netif *netif, const u8_t *peer_addr, size_t peer_addr_len)
 {
-  /* netif not used for now, the address is stored globally... */
   LWIP_UNUSED_ARG(netif);
   return rfc7668_set_addr(&rfc7668_peer_addr, peer_addr, peer_addr_len, 0, 0);
 }
@@ -208,7 +226,6 @@ rfc7668_set_peer_addr_eui64(struct netif *netif, const u8_t *peer_addr, size_t p
 err_t
 rfc7668_set_peer_addr_mac48(struct netif *netif, const u8_t *peer_addr, size_t peer_addr_len, int is_public_addr)
 {
-  /* netif not used for now, the address is stored globally... */
   LWIP_UNUSED_ARG(netif);
   return rfc7668_set_addr(&rfc7668_peer_addr, peer_addr, peer_addr_len, 1, is_public_addr);
 }

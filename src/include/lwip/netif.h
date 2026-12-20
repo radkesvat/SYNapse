@@ -267,6 +267,15 @@ typedef u8_t netif_addr_idx_t;
  *  The following fields should be filled in by the initialization
  *  function for the device driver: hwaddr_len, hwaddr[], mtu, flags */
 struct netif {
+#if LWIP_MULTI_INSTANCE
+  /** Set by netif_add(). Zero-initialize the netif before its first use. */
+  struct lwip_instance *instance;
+  /** Identifies this attachment even if another interface reuses its index. */
+  u32_t generation;
+  u8_t removing;
+  u8_t reconciling;
+  u8_t mutating;
+#endif
 #if !LWIP_SINGLE_NETIF
   /** pointer to next in linked list */
   struct netif *next;
@@ -416,15 +425,28 @@ struct netif {
 #define IF__NETIF_CHECKSUM_ENABLED(netif, chksumflag)
 #endif /* LWIP_CHECKSUM_CTRL_PER_NETIF */
 
-#if LWIP_SINGLE_NETIF
-#define NETIF_FOREACH(netif) if (((netif) = netif_default) != NULL)
-#else /* LWIP_SINGLE_NETIF */
-/** The list of network interfaces. */
+#if LWIP_MULTI_INSTANCE
+/* Registration survives netif_set_default(NULL), including single-netif builds. */
+struct netif **lwip_instance_netif_list(void);
+#define netif_list (*lwip_instance_netif_list())
+#elif !LWIP_SINGLE_NETIF
 extern struct netif *netif_list;
+#endif
+
+#if LWIP_SINGLE_NETIF && LWIP_MULTI_INSTANCE
+#define NETIF_FOREACH(netif) if (((netif) = netif_list) != NULL)
+#elif LWIP_SINGLE_NETIF
+#define NETIF_FOREACH(netif) if (((netif) = netif_default) != NULL)
+#else
 #define NETIF_FOREACH(netif) for ((netif) = netif_list; (netif) != NULL; (netif) = (netif)->next)
-#endif /* LWIP_SINGLE_NETIF */
+#endif
 /** The default network interface. */
+#if LWIP_MULTI_INSTANCE
+struct netif **lwip_instance_netif_default(void);
+#define netif_default (*lwip_instance_netif_default())
+#else
 extern struct netif *netif_default;
+#endif
 
 void netif_init(void);
 
@@ -440,6 +462,12 @@ void netif_set_addr(struct netif *netif, const ip4_addr_t *ipaddr, const ip4_add
 struct netif *netif_add(struct netif *netif, void *state, netif_init_fn init, netif_input_fn input);
 #endif /* LWIP_IPV4 */
 void netif_remove(struct netif * netif);
+#if LWIP_MULTI_INSTANCE || defined(__DOXYGEN__)
+/** @ingroup lwip_instances
+ * ERR_USE means the caller must close exact listeners or UDP/RAW PCBs
+ * before detaching this interface. ERR_INPROGRESS reports a nested change. */
+err_t netif_remove_checked(struct netif *netif);
+#endif
 
 /* Returns a network interface given its name. The name is of the form
    "et0", where the first two letters are the "name" field in the

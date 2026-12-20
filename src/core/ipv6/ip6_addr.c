@@ -47,6 +47,9 @@
 #include "lwip/ip_addr.h"
 #include "lwip/def.h"
 #include "lwip/netif.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 #include <string.h>
 
@@ -208,16 +211,26 @@ fix_byte_order_and_return:
 
 /**
  * Convert numeric IPv6 address into ASCII representation.
- * returns ptr to static buffer; not reentrant!
+ * The buffer is overwritten by the next call on this stack.
  *
  * @param addr ip6 address in network order to convert
- * @return pointer to a global static (!) buffer that holds the ASCII
- *         representation of addr
+ * @return static buffer in singleton builds. In multi-instance builds the
+ *         selected stack owns the buffer. With no stack selected the buffer
+ *         is thread-local, or NULL on custom ports with no TLS qualifier.
  */
 char *
 ip6addr_ntoa(const ip6_addr_t *addr)
 {
+#if LWIP_MULTI_INSTANCE
+  struct lwip_instance_strings *buffers = lwip_instance_addr_buffers();
+  char *str;
+  if (buffers == NULL) {
+    return NULL;
+  }
+  str = buffers->v6;
+#else
   static char str[40];
+#endif
   return ip6addr_ntoa_r(addr, str, 40);
 }
 

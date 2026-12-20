@@ -61,7 +61,18 @@
 #include "lwip/ip.h"
 
 /** Global data for both IPv4 and IPv6 */
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+LWIP_INSTANCE_MODULE(ip, struct ip_globals);
+
+struct ip_globals *
+lwip_instance_ip_data(void)
+{
+  return &LWIP_INSTANCE_STATE(ip, struct ip_globals);
+}
+#else
 struct ip_globals ip_data;
+#endif
 
 #if LWIP_IPV4 && LWIP_IPV6
 
@@ -70,11 +81,11 @@ const ip_addr_t ip_addr_any_type = IPADDR_ANY_TYPE_INIT;
 /**
  * @ingroup ipaddr
  * Convert numeric IP address (both versions) into ASCII representation.
- * returns ptr to static buffer; not reentrant!
+ * Use ipaddr_ntoa_r() for caller-provided storage.
  *
  * @param addr ip address in network order to convert
- * @return pointer to a global static (!) buffer that holds the ASCII
- *         representation of addr
+ * @return a non-reentrant buffer, or NULL for an invalid address or
+ *         if no formatting buffer is available on this port
  */
 char *ipaddr_ntoa(const ip_addr_t *addr)
 {

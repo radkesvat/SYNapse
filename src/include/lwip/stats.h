@@ -303,8 +303,21 @@ struct stats_ {
 #endif
 };
 
+#if LWIP_MULTI_INSTANCE
+struct stats_ *lwip_instance_stats(void);
+#define lwip_stats (*lwip_instance_stats())
+#else
 /** Global variable containing lwIP internal statistics. Add this to your debugger's watchlist. */
 extern struct stats_ lwip_stats;
+#endif
+
+#if (LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY) || defined(__DOXYGEN__)
+/** @ingroup lwip_instances
+ * Use this accessor for the shared heap and pool counters. In a selected
+ * scope lwip_stats.mem is unused and lwip_stats.memp points at the shared
+ * counters. Protect concurrent reads with SYS_ARCH_PROTECT or stats_display(). */
+struct stats_ *lwip_instance_shared_stats(void);
+#endif
 
 /** Init statistics */
 void stats_init(void);
@@ -389,11 +402,27 @@ void stats_init(void);
 #endif
 
 #if MEM_STATS
+#if LWIP_MULTI_INSTANCE && LWIP_INSTANCE_SHARED_MEMORY
+#define LWIP_HEAP_STATS (lwip_instance_shared_stats()->mem)
+#define MEM_STATS_AVAIL(x, y) LWIP_HEAP_STATS.x = (y)
+#define MEM_STATS_INC(x) ++LWIP_HEAP_STATS.x
+#define MEM_STATS_INC_USED(x, y)                                                                             \
+  do {                                                                                                       \
+    struct stats_mem *heap_stats = &LWIP_HEAP_STATS;                                                         \
+    heap_stats->x = (mem_size_t)(heap_stats->x + (y));                                                       \
+    if (heap_stats->max < heap_stats->x) {                                                                   \
+      heap_stats->max = heap_stats->x;                                                                       \
+    }                                                                                                        \
+  } while (0)
+#define MEM_STATS_DEC_USED(x, y) LWIP_HEAP_STATS.x = (mem_size_t)(LWIP_HEAP_STATS.x - (y))
+#define MEM_STATS_DISPLAY() stats_display_mem(&LWIP_HEAP_STATS, "HEAP")
+#else
 #define MEM_STATS_AVAIL(x, y) lwip_stats.mem.x = y
 #define MEM_STATS_INC(x) STATS_INC(mem.x)
 #define MEM_STATS_INC_USED(x, y) STATS_INC_USED(mem, y, mem_size_t)
 #define MEM_STATS_DEC_USED(x, y) lwip_stats.mem.x = (mem_size_t)((lwip_stats.mem.x) - (y))
 #define MEM_STATS_DISPLAY() stats_display_mem(&lwip_stats.mem, "HEAP")
+#endif
 #else
 #define MEM_STATS_AVAIL(x, y)
 #define MEM_STATS_INC(x)

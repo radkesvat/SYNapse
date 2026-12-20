@@ -112,7 +112,12 @@ struct udp_pcb {
   void *recv_arg;
 };
 /* udp_pcbs export for external reference (e.g. SNMP agent) */
+#if LWIP_MULTI_INSTANCE
+struct udp_pcb **lwip_instance_udp_pcbs(void);
+#define udp_pcbs (*lwip_instance_udp_pcbs())
+#else
 extern struct udp_pcb *udp_pcbs;
+#endif
 
 /* The following functions is the application layer interface to the
    UDP code. */
@@ -122,6 +127,12 @@ void             udp_remove     (struct udp_pcb *pcb);
 err_t            udp_bind       (struct udp_pcb *pcb, const ip_addr_t *ipaddr,
                                  u16_t port);
 void             udp_bind_netif (struct udp_pcb *pcb, const struct netif* netif);
+#if LWIP_MULTI_INSTANCE || defined(__DOXYGEN__)
+/** @ingroup lwip_instances
+ * Bind only to a live interface in the selected instance. On error
+ * the PCB keeps its previous binding. Pass NULL to clear it. */
+err_t udp_bind_netif_checked(struct udp_pcb *pcb, const struct netif *netif);
+#endif
 err_t            udp_connect    (struct udp_pcb *pcb, const ip_addr_t *ipaddr,
                                  u16_t port);
 void             udp_disconnect (struct udp_pcb *pcb);
@@ -184,7 +195,13 @@ void udp_debug_print(struct udp_hdr *udphdr);
 #define udp_debug_print(udphdr)
 #endif
 
+#if LWIP_MULTI_INSTANCE
+void udp_netif_ip_addr_changed(const struct netif *netif, const ip_addr_t *old_addr,
+                               const ip_addr_t *new_addr);
+int udp_netif_can_remove(const struct netif *netif);
+#else
 void udp_netif_ip_addr_changed(const ip_addr_t* old_addr, const ip_addr_t* new_addr);
+#endif
 
 #ifdef __cplusplus
 }

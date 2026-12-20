@@ -167,6 +167,9 @@
 #include "netif/ppp/ipcp.h"
 #include "netif/ppp/ipv6cp.h"
 #include "netif/ppp/magic.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 /* global vars */
 #if 0 /* UNUSED */
@@ -412,13 +415,16 @@ printifaceid(opt, printer, arg)
 static char *
 llv6_ntoa(eui64_t ifaceid)
 {
-    static char b[26];
+#if LWIP_MULTI_INSTANCE
+  char *b = LWIP_INSTANCE_STRINGS.link_local;
+#else
+  static char b[26];
+#endif
 
-    sprintf(b, "fe80::%02x%02x:%02x%02x:%02x%02x:%02x%02x",
-      ifaceid.e8[0], ifaceid.e8[1], ifaceid.e8[2], ifaceid.e8[3],
-      ifaceid.e8[4], ifaceid.e8[5], ifaceid.e8[6], ifaceid.e8[7]);
+  sprintf(b, "fe80::%02x%02x:%02x%02x:%02x%02x:%02x%02x", ifaceid.e8[0], ifaceid.e8[1], ifaceid.e8[2],
+          ifaceid.e8[3], ifaceid.e8[4], ifaceid.e8[5], ifaceid.e8[6], ifaceid.e8[7]);
 
-    return b;
+  return b;
 }
 
 

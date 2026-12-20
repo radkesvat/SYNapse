@@ -44,7 +44,7 @@
 
 #include "netif/lowpan6_opts.h"
 
-#if LWIP_IPV6
+#if LWIP_IPV6 && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS)
 
 #include "netif/lowpan6_common.h"
 #include "lwip/pbuf.h"
@@ -60,6 +60,9 @@ extern "C" {
 #define LOWPAN6_TMR_INTERVAL 1000
 
 void lowpan6_tmr(void);
+#if LWIP_MULTI_INSTANCE
+void lowpan6_cleanup(void);
+#endif
 
 err_t lowpan6_set_context(u8_t idx, const ip6_addr_t * context);
 err_t lowpan6_set_short_addr(u8_t addr_high, u8_t addr_low);

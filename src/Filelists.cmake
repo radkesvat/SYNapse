@@ -37,6 +37,7 @@ endif()
 # The minimum set of files needed for lwIP.
 set(lwipcore_SRCS
     ${LWIP_DIR}/src/core/init.c
+    ${LWIP_DIR}/src/core/instance.c
     ${LWIP_DIR}/src/core/def.c
     ${LWIP_DIR}/src/core/dns.c
     ${LWIP_DIR}/src/core/inet_chksum.c

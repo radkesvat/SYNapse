@@ -43,7 +43,7 @@
 #include "lwip/opt.h"
 #include "netif/lowpan6.h"
 
-#if LWIP_IPV6 && LWIP_UDP /* don't build if not configured for use in lwipopts.h */
+#if LWIP_IPV6 && LWIP_UDP && (!LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS)
 
 #include "lwip/netif.h"
 
@@ -71,6 +71,9 @@ struct zepif_init {
 };
 
 err_t zepif_init(struct netif *netif);
+#if LWIP_MULTI_INSTANCE
+void zepif_cleanup(struct netif *netif);
+#endif
 
 #ifdef __cplusplus
 }

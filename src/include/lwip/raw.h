@@ -106,6 +106,12 @@ struct raw_pcb * raw_new_ip_type(u8_t type, u8_t proto);
 void             raw_remove     (struct raw_pcb *pcb);
 err_t            raw_bind       (struct raw_pcb *pcb, const ip_addr_t *ipaddr);
 void             raw_bind_netif (struct raw_pcb *pcb, const struct netif *netif);
+#if LWIP_MULTI_INSTANCE || defined(__DOXYGEN__)
+/** @ingroup lwip_instances
+ * Bind only to a live interface in the selected instance. On error
+ * the PCB keeps its previous binding. Pass NULL to clear it. */
+err_t raw_bind_netif_checked(struct raw_pcb *pcb, const struct netif *netif);
+#endif
 err_t            raw_connect    (struct raw_pcb *pcb, const ip_addr_t *ipaddr);
 void             raw_disconnect (struct raw_pcb *pcb);
 

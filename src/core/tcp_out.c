@@ -61,6 +61,7 @@
  */
 
 #include "lwip/opt.h"
+#include "lwip/priv/instance.h"
 
 #if LWIP_TCP /* don't build if not configured for use in lwipopts.h */
 
@@ -432,6 +433,7 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
   mss_local = mss_local ? mss_local : pcb->mss;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
 #if LWIP_NETIF_TX_SINGLE_PBUF
   /* Always copy to try to create single pbufs for TX */
@@ -1028,6 +1030,7 @@ memerr:
 err_t
 tcp_send_fin(struct tcp_pcb *pcb)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_send_fin: invalid pcb", pcb != NULL);
 
   /* first, try to add the fin to the last unsent segment */
@@ -1273,6 +1276,7 @@ tcp_output(struct tcp_pcb *pcb)
 #endif /* TCP_CWND_DEBUG */
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ASSERT("tcp_output: invalid pcb", pcb != NULL);
   /* pcb->state LISTEN not allowed here */
@@ -1717,6 +1721,7 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
 {
   struct tcp_seg *seg;
 
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_rexmit_rto_prepare: invalid pcb", pcb != NULL);
 
   if (pcb->unacked == NULL) {
@@ -1813,6 +1818,7 @@ tcp_rexmit_rto_commit(struct tcp_pcb *pcb)
 void
 tcp_rexmit_rto(struct tcp_pcb *pcb)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_rexmit_rto: invalid pcb", pcb != NULL);
 
   if (tcp_rexmit_rto_prepare(pcb) == ERR_OK) {
@@ -1833,6 +1839,7 @@ tcp_rexmit(struct tcp_pcb *pcb)
   struct tcp_seg *seg;
   struct tcp_seg **cur_seg;
 
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_rexmit: invalid pcb", pcb != NULL);
 
   if (pcb->unacked == NULL) {
@@ -1889,6 +1896,7 @@ tcp_rexmit(struct tcp_pcb *pcb)
 void
 tcp_rexmit_fast(struct tcp_pcb *pcb)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_rexmit_fast: invalid pcb", pcb != NULL);
 
   if (pcb->unacked != NULL && !(pcb->flags & TF_INFR)) {

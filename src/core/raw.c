@@ -46,6 +46,7 @@
  */
 
 #include "lwip/opt.h"
+#include "lwip/priv/instance.h"
 
 #if LWIP_RAW /* don't build if not configured for use in lwipopts.h */
 
@@ -63,7 +64,20 @@
 #include <string.h>
 
 /** The list of RAW PCBs */
+#if LWIP_MULTI_INSTANCE
+LWIP_INSTANCE_MODULE(raw, struct raw_pcb *);
+#define raw_pcbs LWIP_INSTANCE_STATE(raw, struct raw_pcb *)
+
+void
+lwip_raw_cleanup(void)
+{
+  while (raw_pcbs != NULL) {
+    raw_remove(raw_pcbs);
+  }
+}
+#else
 static struct raw_pcb *raw_pcbs;
+#endif
 
 static u8_t
 raw_input_local_match(struct raw_pcb *pcb, u8_t broadcast)
@@ -221,6 +235,7 @@ err_t
 raw_bind(struct raw_pcb *pcb, const ip_addr_t *ipaddr)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if ((pcb == NULL) || (ipaddr == NULL)) {
     return ERR_VAL;
   }
@@ -237,6 +252,18 @@ raw_bind(struct raw_pcb *pcb, const ip_addr_t *ipaddr)
   return ERR_OK;
 }
 
+#if LWIP_MULTI_INSTANCE
+err_t
+raw_bind_netif_checked(struct raw_pcb *pcb, const struct netif *netif)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb == NULL || pcb->instance != lwip_instance_current()) {
+    return ERR_ARG;
+  }
+  return lwip_netif_bind(netif, &pcb->netif_idx, &pcb->netif_generation);
+}
+#endif
+
 /**
  * @ingroup raw_raw
  * Bind an RAW PCB to a specific netif.
@@ -252,12 +279,16 @@ raw_bind(struct raw_pcb *pcb, const ip_addr_t *ipaddr)
 void
 raw_bind_netif(struct raw_pcb *pcb, const struct netif *netif)
 {
+#if LWIP_MULTI_INSTANCE
+  (void)raw_bind_netif_checked(pcb, netif);
+#else
   LWIP_ASSERT_CORE_LOCKED();
   if (netif != NULL) {
     pcb->netif_idx = netif_get_index(netif);
   } else {
     pcb->netif_idx = NETIF_NO_INDEX;
   }
+#endif
 }
 
 /**
@@ -278,6 +309,7 @@ err_t
 raw_connect(struct raw_pcb *pcb, const ip_addr_t *ipaddr)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if ((pcb == NULL) || (ipaddr == NULL)) {
     return ERR_VAL;
   }
@@ -304,6 +336,7 @@ void
 raw_disconnect(struct raw_pcb *pcb)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   /* reset remote address association */
 #if LWIP_IPV4 && LWIP_IPV6
   if (IP_IS_ANY_TYPE_VAL(pcb->local_ip)) {
@@ -315,6 +348,9 @@ raw_disconnect(struct raw_pcb *pcb)
   }
 #endif
   pcb->netif_idx = NETIF_NO_INDEX;
+#if LWIP_MULTI_INSTANCE
+  pcb->netif_generation = 0;
+#endif
   /* mark PCB as unconnected */
   raw_clear_flags(pcb, RAW_FLAGS_CONNECTED);
 }
@@ -334,6 +370,7 @@ void
 raw_recv(struct raw_pcb *pcb, raw_recv_fn recv, void *recv_arg)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   /* remember recv() callback and user data */
   pcb->recv = recv;
   pcb->recv_arg = recv_arg;
@@ -356,6 +393,7 @@ raw_sendto(struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *ipaddr)
   struct netif *netif;
   const ip_addr_t *src_ip;
 
+  LWIP_ASSERT_OWNER(pcb);
   if ((pcb == NULL) || (ipaddr == NULL) || !IP_ADDR_PCB_VERSION_MATCH(pcb, ipaddr)) {
     return ERR_VAL;
   }
@@ -427,12 +465,19 @@ raw_sendto_if_src(struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *dst_ip,
   u8_t ttl;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   if ((pcb == NULL) || (dst_ip == NULL) || (netif == NULL) || (src_ip == NULL) ||
       !IP_ADDR_PCB_VERSION_MATCH(pcb, src_ip) || !IP_ADDR_PCB_VERSION_MATCH(pcb, dst_ip)) {
     return ERR_VAL;
   }
 
+#if LWIP_MULTI_INSTANCE
+  if (netif->instance != lwip_instance_current() || !LWIP_PCB_BINDING_VALID(pcb) ||
+      (LWIP_PCB_BOUND(pcb) && !LWIP_PCB_ON_NETIF(pcb, netif))) {
+    return ERR_IF;
+  }
+#endif
   header_size = (
 #if LWIP_IPV4 && LWIP_IPV6
                   IP_IS_V6(dst_ip) ? IP6_HLEN : IP_HLEN);
@@ -546,6 +591,7 @@ raw_sendto_if_src(struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *dst_ip,
 err_t
 raw_send(struct raw_pcb *pcb, struct pbuf *p)
 {
+  LWIP_ASSERT_OWNER(pcb);
   return raw_sendto(pcb, p, &pcb->remote_ip);
 }
 
@@ -563,6 +609,7 @@ raw_remove(struct raw_pcb *pcb)
 {
   struct raw_pcb *pcb2;
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   /* pcb to be removed is first in list? */
   if (raw_pcbs == pcb) {
     /* make list start at 2nd pcb */
@@ -599,12 +646,20 @@ raw_new(u8_t proto)
 
   LWIP_DEBUGF(RAW_DEBUG | LWIP_DBG_TRACE, ("raw_new\n"));
   LWIP_ASSERT_CORE_LOCKED();
+#if LWIP_MULTI_INSTANCE
+  if (lwip_instance_releasing()) {
+    return NULL;
+  }
+#endif
 
   pcb = (struct raw_pcb *)memp_malloc(MEMP_RAW_PCB);
   /* could allocate RAW PCB? */
   if (pcb != NULL) {
     /* initialize PCB to all zeroes */
     memset(pcb, 0, sizeof(struct raw_pcb));
+#if LWIP_MULTI_INSTANCE
+    pcb->instance = lwip_instance_current();
+#endif
     pcb->protocol = proto;
     pcb->ttl = RAW_TTL;
 #if LWIP_MULTICAST_TX_OPTIONS
@@ -649,18 +704,42 @@ raw_new_ip_type(u8_t type, u8_t proto)
   return pcb;
 }
 
+#if LWIP_MULTI_INSTANCE
+int
+raw_netif_can_remove(const struct netif *netif)
+{
+  const struct raw_pcb *pcb;
+  for (pcb = raw_pcbs; pcb != NULL; pcb = pcb->next) {
+    if (LWIP_PCB_ON_NETIF(pcb, netif)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+#endif
+
 /** This function is called from netif.c when address is changed
  *
  * @param old_addr IP address of the netif before change
  * @param new_addr IP address of the netif after change
  */
+#if LWIP_MULTI_INSTANCE
+void
+raw_netif_ip_addr_changed(const struct netif *netif, const ip_addr_t *old_addr, const ip_addr_t *new_addr)
+#else
 void raw_netif_ip_addr_changed(const ip_addr_t *old_addr, const ip_addr_t *new_addr)
+#endif
 {
   struct raw_pcb *rpcb;
 
   if (!ip_addr_isany(old_addr) && !ip_addr_isany(new_addr)) {
     for (rpcb = raw_pcbs; rpcb != NULL; rpcb = rpcb->next) {
       /* PCB bound to current local interface address? */
+#if LWIP_MULTI_INSTANCE
+      if (LWIP_PCB_BOUND(rpcb) && !LWIP_PCB_ON_NETIF(rpcb, netif)) {
+        continue;
+      }
+#endif
       if (ip_addr_eq(&rpcb->local_ip, old_addr)) {
         /* The PCB is bound to the old ipaddr and
          * is set to bound to the new one instead */

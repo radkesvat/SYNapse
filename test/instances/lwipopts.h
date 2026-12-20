@@ -23,7 +23,34 @@
 #define MEM_ALIGNMENT 8
 #define MEM_SIZE 65536
 
-#define SYS_LIGHTWEIGHT_PROT 0
+/* libc supplies a thread-safe heap. The common fixed pools still use
+   the port's sys_arch_protect() lock in the shared configuration. */
+#define MEM_LIBC_MALLOC LWIP_INSTANCE_SHARED_MEMORY
+#define SYS_LIGHTWEIGHT_PROT LWIP_INSTANCE_SHARED_MEMORY
 #define MEM_STATS 1
+
+#ifdef TEST_CUSTOM_SLOT
+struct lwip_instance;
+extern struct lwip_instance *worker_slots[2];
+extern unsigned current_worker;
+#define LWIP_INSTANCE_SLOT() worker_slots[current_worker]
+#endif
+
+#if LWIP_MULTI_INSTANCE
+#define LWIP_NETIF_REMOVE_CALLBACK 1
+#define LWIP_NETIF_STATUS_CALLBACK 1
+#define LWIP_NETIF_EXT_STATUS_CALLBACK 1
+#endif
+
+#if defined(LWIP_INSTANCE_EXTRA_NETIFS) && LWIP_INSTANCE_EXTRA_NETIFS
+#define LWIP_NUM_NETIF_CLIENT_DATA 2
+#define LWIP_IGMP 1
+#define LWIP_DHCP 1
+#define LWIP_AUTOIP 1
+#define LWIP_DNS 1
+#define DNS_LOCAL_HOSTLIST 1
+#define DNS_LOCAL_HOSTLIST_IS_DYNAMIC 1
+#define LWIP_IPV6_DHCP6 1
+#endif
 
 #endif

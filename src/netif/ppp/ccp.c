@@ -35,6 +35,9 @@
 #include <string.h>
 
 #include "netif/ppp/ppp_impl.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 #include "netif/ppp/fsm.h"
 #include "netif/ppp/ccp.h"
@@ -1386,7 +1389,12 @@ static int ccp_reqci(fsm *f, u_char *p, int *lenp, int dont_nak) {
  * Make a string name for a compression method (or 2).
  */
 static const char *method_name(ccp_options *opt, ccp_options *opt2) {
-    static char result[64];
+#if LWIP_MULTI_INSTANCE
+/* Keep result an array expression for the sizeof checks below. */
+#define result LWIP_INSTANCE_STRINGS.method
+#else
+  static char result[64];
+#endif
 #if !DEFLATE_SUPPORT && !BSDCOMPRESS_SUPPORT
     LWIP_UNUSED_ARG(opt2);
 #endif /* !DEFLATE_SUPPORT && !BSDCOMPRESS_SUPPORT */
@@ -1452,6 +1460,9 @@ static const char *method_name(ccp_options *opt, ccp_options *opt2) {
     }
     return result;
 }
+#if LWIP_MULTI_INSTANCE
+#undef result
+#endif
 
 /*
  * CCP has come up - inform the kernel driver and log a message.

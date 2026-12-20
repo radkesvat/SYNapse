@@ -77,15 +77,34 @@
 
 #include "netif/ppp/ppp_impl.h"
 #include "netif/ppp/magic.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#if !PPP_MD5_RANDM && !defined(LWIP_RAND)
+#error "Multi-instance PPP requires LWIP_RAND when PPP_MD5_RANDM is off"
+#endif
+#endif
 
 #if PPP_MD5_RANDM /* Using MD5 for better randomness if enabled */
 
 #include "netif/ppp/pppcrypt.h"
 
 #define MD5_HASH_SIZE 16
+#if LWIP_MULTI_INSTANCE
+struct ppp_magic_instance {
+  char pool[MD5_HASH_SIZE];
+  long count;
+  u32_t seed;
+};
+LWIP_INSTANCE_MODULE(magic, struct ppp_magic_instance);
+#define PPP_MAGIC_STORAGE LWIP_INSTANCE_STATE(magic, struct ppp_magic_instance)
+#define magic_randpool (PPP_MAGIC_STORAGE.pool)
+#define magic_randcount (PPP_MAGIC_STORAGE.count)
+#define magic_randomseed (PPP_MAGIC_STORAGE.seed)
+#else
 static char magic_randpool[MD5_HASH_SIZE];   /* Pool of randomness. */
 static long magic_randcount;      /* Pseudo-random incrementer */
 static u32_t magic_randomseed;    /* Seed used for random number generation. */
+#endif
 
 /*
  * Churn the randomness pool on a random event.  Call this early and often
@@ -191,10 +210,15 @@ u32_t magic(void) {
 
 #else /* PPP_MD5_RANDM */
 
+#if LWIP_MULTI_INSTANCE
+LWIP_INSTANCE_MODULE(magic, u32_t);
+#define magic_randomseed LWIP_INSTANCE_STATE(magic, u32_t)
+#else
 #ifndef LWIP_RAND
 static int  magic_randomized;       /* Set when truly randomized. */
 #endif /* LWIP_RAND */
 static u32_t magic_randomseed;      /* Seed used for random number generation. */
+#endif
 
 /*
  * Initialize the random number generator.

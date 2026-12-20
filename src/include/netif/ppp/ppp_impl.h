@@ -391,6 +391,9 @@ struct pppd_stats {
 
 /* initialize the PPP subsystem */
 int ppp_init(void);
+#if LWIP_MULTI_INSTANCE
+int ppp_instance_busy(void);
+#endif
 
 /*
  * Functions called from PPP link protocols.

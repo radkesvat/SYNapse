@@ -209,15 +209,20 @@ typedef u16_t tcpflags_t;
 /**
  * members common to struct tcp_pcb and struct tcp_listen_pcb
  */
-#define TCP_PCB_COMMON(type) \
-  type *next; /* for the linked list */ \
-  void *callback_arg; \
-  TCP_PCB_EXTARGS \
-  enum tcp_state state; /* TCP state */ \
-  u8_t prio; \
-  /* ports are in host byte order */ \
+#if LWIP_MULTI_INSTANCE
+#define TCP_PCB_RECONCILE u32_t reconcile_epoch;
+#else
+#define TCP_PCB_RECONCILE
+#endif
+#define TCP_PCB_COMMON(type)                                                                                 \
+  TCP_PCB_RECONCILE                                                                                          \
+  type *next; /* for the linked list */                                                                      \
+  void *callback_arg;                                                                                        \
+  TCP_PCB_EXTARGS                                                                                            \
+  enum tcp_state state; /* TCP state */                                                                      \
+  u8_t prio;                                                                                                 \
+  /* ports are in host byte order */                                                                         \
   u16_t local_port
-
 
 /** the TCP protocol control block for listening pcbs */
 struct tcp_pcb_listen {
@@ -472,6 +477,12 @@ err_t tcp_ack_batch_end(void);
 err_t            tcp_bind    (struct tcp_pcb *pcb, const ip_addr_t *ipaddr,
                               u16_t port);
 void             tcp_bind_netif(struct tcp_pcb *pcb, const struct netif *netif);
+#if LWIP_MULTI_INSTANCE || defined(__DOXYGEN__)
+/** @ingroup lwip_instances
+ * Bind only to a live interface in the selected instance. On error
+ * the PCB keeps its previous binding. Pass NULL to clear it. */
+err_t tcp_bind_netif_checked(struct tcp_pcb *pcb, const struct netif *netif);
+#endif
 err_t            tcp_connect (struct tcp_pcb *pcb, const ip_addr_t *ipaddr,
                               u16_t port, tcp_connected_fn connected);
 

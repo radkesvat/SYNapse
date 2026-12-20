@@ -91,7 +91,9 @@ extern "C" {
  */
 
 /* Modules initialization */
+#if !LWIP_MULTI_INSTANCE
 void lwip_init(void);
+#endif
 
 #ifdef __cplusplus
 }

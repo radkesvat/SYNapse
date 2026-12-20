@@ -98,6 +98,7 @@
  */
 
 #include "lwip/opt.h"
+#include "lwip/priv/instance.h"
 
 #if LWIP_TCP /* don't build if not configured for use in lwipopts.h */
 
@@ -106,6 +107,9 @@
 #include "lwip/memp.h"
 #include "lwip/tcp.h"
 #include "lwip/priv/tcp_priv.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/sys.h"
+#endif
 #include "lwip/debug.h"
 #include "lwip/stats.h"
 #include "lwip/ip6.h"
@@ -155,16 +159,29 @@ static const char *const tcp_state_str[] = {
   "TIME_WAIT"
 };
 
-/* last local TCP port */
-static u16_t tcp_port = TCP_LOCAL_PORT_RANGE_START;
-
-/* Incremented every coarse grained timer shot (typically every 500 ms). */
-u32_t tcp_ticks;
 static const u8_t tcp_backoff[13] =
 { 1, 2, 3, 4, 5, 6, 7, 7, 7, 7, 7, 7, 7};
 /* Times per slowtmr hits */
 static const u8_t tcp_persist_backoff[7] = { 3, 6, 12, 24, 48, 96, 120 };
 
+#if LWIP_MULTI_INSTANCE
+LWIP_INSTANCE_MODULE(tcp, struct lwip_tcp_state);
+
+struct lwip_tcp_state *
+lwip_tcp_state(void)
+{
+  return &LWIP_INSTANCE_STATE(tcp, struct lwip_tcp_state);
+}
+
+#define tcp_port (lwip_tcp_state()->port)
+#define tcp_timer (lwip_tcp_state()->timer)
+#define tcp_timer_ctr (lwip_tcp_state()->timer_ctr)
+#else
+/* last local TCP port */
+static u16_t tcp_port = TCP_LOCAL_PORT_RANGE_START;
+
+/* Incremented every coarse grained timer shot (typically every 500 ms). */
+u32_t tcp_ticks;
 /* The TCP PCB lists. */
 
 /** List of all TCP PCBs bound but not yet (connected || listening) */
@@ -187,6 +204,15 @@ u8_t tcp_active_pcbs_changed;
 /** Timer counter to handle calling slow-timer from tcp_tmr() */
 static u8_t tcp_timer;
 static u8_t tcp_timer_ctr;
+#endif
+
+/* A retry that salvages space corrects the allocator's error count. */
+#if LWIP_INSTANCE_SHARED_MEMORY
+#define TCP_PCB_UNDO_ALLOC_ERR() SYS_ARCH_LOCKED(MEMP_STATS_DEC(err, MEMP_TCP_PCB))
+#else
+#define TCP_PCB_UNDO_ALLOC_ERR() MEMP_STATS_DEC(err, MEMP_TCP_PCB)
+#endif
+
 static u16_t tcp_new_port(void);
 
 static err_t tcp_close_shutdown_fin(struct tcp_pcb *pcb);
@@ -200,6 +226,17 @@ static void tcp_ext_arg_invoke_callbacks_destroyed(struct tcp_pcb_ext_args *ext_
 void
 tcp_init(void)
 {
+#if LWIP_MULTI_INSTANCE
+  struct lwip_tcp_state *state = lwip_tcp_state();
+  state->lists[0] = &state->listen.pcbs;
+  state->lists[1] = &state->bound;
+  state->lists[2] = &state->active;
+  state->lists[3] = &state->time_wait;
+  state->port = TCP_LOCAL_PORT_RANGE_START;
+#ifndef LWIP_HOOK_TCP_ISN
+  state->iss = 6510;
+#endif
+#endif
 #ifdef LWIP_RAND
   tcp_port = TCP_ENSURE_LOCAL_PORT_RANGE(LWIP_RAND());
 #endif /* LWIP_RAND */
@@ -212,7 +249,12 @@ struct tcp_ack_state {
   u8_t flushing;
 };
 
+#if LWIP_MULTI_INSTANCE
+LWIP_INSTANCE_MODULE(ack, struct tcp_ack_state);
+#define tcp_ack_state_current LWIP_INSTANCE_STATE(ack, struct tcp_ack_state)
+#else
 static struct tcp_ack_state tcp_ack_state_current;
+#endif
 
 int
 tcp_ack_batch_active(void)
@@ -227,6 +269,7 @@ tcp_ack_batch_active(void)
  * core locked throughout the burst in threaded builds.
  *
  * @return ERR_OK on success or ERR_INPROGRESS for nested or recursive use
+ *         or after instance quiescence
  */
 err_t
 tcp_ack_batch_begin(void)
@@ -237,6 +280,11 @@ tcp_ack_batch_begin(void)
   if (batch->active || batch->flushing || (batch->pending != NULL) || (tcp_input_pcb != NULL)) {
     return ERR_INPROGRESS;
   }
+#if LWIP_MULTI_INSTANCE
+  if (!lwip_instance_can_dispatch()) {
+    return ERR_INPROGRESS;
+  }
+#endif
   batch->active = 1;
   return ERR_OK;
 }
@@ -246,6 +294,7 @@ tcp_ack_batch_begin(void)
 void
 tcp_ack_batch_queue(struct tcp_pcb *pcb)
 {
+  LWIP_ASSERT_OWNER(pcb);
   if (pcb->ack_previous == NULL) {
     struct tcp_ack_state *batch = &tcp_ack_state_current;
     pcb->ack_next = batch->pending;
@@ -313,6 +362,11 @@ tcp_ack_batch_flush(void)
   if (batch->flushing || (tcp_input_pcb != NULL)) {
     return ERR_INPROGRESS;
   }
+#if LWIP_MULTI_INSTANCE
+  if (!lwip_instance_dispatch_begin()) {
+    return ERR_INPROGRESS;
+  }
+#endif
   batch->active = 0;
   batch->flushing = 1;
   /* Always detach first and re-read the head after output. A callback can
@@ -327,6 +381,9 @@ tcp_ack_batch_flush(void)
     }
   }
   batch->flushing = 0;
+#if LWIP_MULTI_INSTANCE
+  lwip_instance_dispatch_end();
+#endif
   return ERR_OK;
 }
 
@@ -353,6 +410,7 @@ tcp_ack_batch_end(void)
 void
 tcp_free(struct tcp_pcb *pcb)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_free: LISTEN", pcb->state != LISTEN);
 #if LWIP_TCP_ACK_BATCH
   tcp_ack_batch_cancel(pcb);
@@ -367,6 +425,7 @@ tcp_free(struct tcp_pcb *pcb)
 static void
 tcp_free_listen(struct tcp_pcb *pcb)
 {
+  LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_free_listen: !LISTEN", pcb->state != LISTEN);
 #if LWIP_TCP_PCB_NUM_EXT_ARGS
   tcp_ext_arg_invoke_callbacks_destroyed(pcb->ext_args);
@@ -442,6 +501,7 @@ tcp_backlog_delayed(struct tcp_pcb *pcb)
 {
   LWIP_ASSERT("pcb != NULL", pcb != NULL);
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if ((pcb->flags & TF_BACKLOGPEND) == 0) {
     if (pcb->listener != NULL) {
       pcb->listener->accepts_pending++;
@@ -465,6 +525,7 @@ tcp_backlog_accepted(struct tcp_pcb *pcb)
 {
   LWIP_ASSERT("pcb != NULL", pcb != NULL);
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if ((pcb->flags & TF_BACKLOGPEND) != 0) {
     if (pcb->listener != NULL) {
       LWIP_ASSERT("accepts_pending != 0", pcb->listener->accepts_pending != 0);
@@ -631,6 +692,7 @@ err_t
 tcp_close(struct tcp_pcb *pcb)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_close: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_DEBUGF(TCP_DEBUG, ("tcp_close: closing in "));
@@ -662,6 +724,7 @@ err_t
 tcp_shutdown(struct tcp_pcb *pcb, int shut_rx, int shut_tx)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_shutdown: invalid pcb", pcb != NULL, return ERR_ARG);
 
@@ -716,6 +779,7 @@ tcp_abandon(struct tcp_pcb *pcb, int reset)
   void *errf_arg;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_abandon: invalid pcb", pcb != NULL, return);
 
@@ -759,6 +823,10 @@ tcp_abandon(struct tcp_pcb *pcb, int reset)
       tcp_segs_free(pcb->ooseq);
     }
 #endif /* TCP_QUEUE_OOSEQ */
+    if (pcb->refused_data != NULL) {
+      pbuf_free(pcb->refused_data);
+      pcb->refused_data = NULL;
+    }
     tcp_backlog_accepted(pcb);
     if (send_rst) {
       LWIP_DEBUGF(TCP_RST_DEBUG, ("tcp_abandon: sending RST\n"));
@@ -816,6 +884,15 @@ tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 #endif /* LWIP_IPV6 && LWIP_IPV6_SCOPES */
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
+  LWIP_ERROR("tcp_bind: invalid pcb", pcb != NULL, return ERR_ARG);
+
+  LWIP_ERROR("tcp_bind: can only bind in state CLOSED", pcb->state == CLOSED, return ERR_VAL);
+#if LWIP_MULTI_INSTANCE
+  if (!LWIP_PCB_BINDING_VALID(pcb) || lwip_instance_releasing()) {
+    return ERR_IF;
+  }
+#endif
 
 #if LWIP_IPV4
   /* Don't propagate NULL pointer (IPv4 ANY) to subsequent functions */
@@ -825,10 +902,6 @@ tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 #else /* LWIP_IPV4 */
   LWIP_ERROR("tcp_bind: invalid ipaddr", ipaddr != NULL, return ERR_ARG);
 #endif /* LWIP_IPV4 */
-
-  LWIP_ERROR("tcp_bind: invalid pcb", pcb != NULL, return ERR_ARG);
-
-  LWIP_ERROR("tcp_bind: can only bind in state CLOSED", pcb->state == CLOSED, return ERR_VAL);
 
 #if SO_REUSE
   /* Unless the REUSEADDR flag is set,
@@ -897,6 +970,18 @@ tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
   return ERR_OK;
 }
 
+#if LWIP_MULTI_INSTANCE
+err_t
+tcp_bind_netif_checked(struct tcp_pcb *pcb, const struct netif *netif)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (pcb == NULL || pcb->instance != lwip_instance_current()) {
+    return ERR_ARG;
+  }
+  return lwip_netif_bind(netif, &pcb->netif_idx, &pcb->netif_generation);
+}
+#endif
+
 /**
  * @ingroup tcp_raw
  * Binds the connection to a netif and IP address.
@@ -910,12 +995,16 @@ tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 void
 tcp_bind_netif(struct tcp_pcb *pcb, const struct netif *netif)
 {
+#if LWIP_MULTI_INSTANCE
+  (void)tcp_bind_netif_checked(pcb, netif);
+#else
   LWIP_ASSERT_CORE_LOCKED();
   if (netif != NULL) {
     pcb->netif_idx = netif_get_index(netif);
   } else {
     pcb->netif_idx = NETIF_NO_INDEX;
   }
+#endif
 }
 
 #if LWIP_CALLBACK_API
@@ -973,6 +1062,7 @@ struct tcp_pcb *
 tcp_listen_with_backlog(struct tcp_pcb *pcb, u8_t backlog)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   return tcp_listen_with_backlog_and_err(pcb, backlog, NULL);
 }
 
@@ -1001,9 +1091,16 @@ tcp_listen_with_backlog_and_err(struct tcp_pcb *pcb, u8_t backlog, err_t *err)
   LWIP_UNUSED_ARG(backlog);
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_listen_with_backlog_and_err: invalid pcb", pcb != NULL, res = ERR_ARG; goto done);
   LWIP_ERROR("tcp_listen_with_backlog_and_err: pcb already connected", pcb->state == CLOSED, res = ERR_CLSD; goto done);
+#if LWIP_MULTI_INSTANCE
+  if (!LWIP_PCB_BINDING_VALID(pcb) || lwip_instance_releasing()) {
+    res = ERR_IF;
+    goto done;
+  }
+#endif
 
   /* already listening? */
   if (pcb->state == LISTEN) {
@@ -1032,6 +1129,14 @@ tcp_listen_with_backlog_and_err(struct tcp_pcb *pcb, u8_t backlog, err_t *err)
     res = ERR_MEM;
     goto done;
   }
+#if LWIP_MULTI_INSTANCE
+  /* A marked bound PCB may be converted during an address-change callback.
+   * Keep its membership, and never inherit flags from a recycled listener. */
+  memset(lpcb, 0, sizeof(*lpcb));
+  lpcb->instance = pcb->instance;
+  lpcb->netif_generation = pcb->netif_generation;
+  lpcb->reconcile_epoch = pcb->reconcile_epoch;
+#endif
   lpcb->callback_arg = pcb->callback_arg;
   lpcb->local_port = pcb->local_port;
   lpcb->state = LISTEN;
@@ -1142,6 +1247,7 @@ tcp_recved32(struct tcp_pcb *pcb, u32_t len)
 #endif
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_recved: invalid pcb", pcb != NULL, return);
 
@@ -1263,11 +1369,17 @@ tcp_connect(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port,
   u16_t old_local_port;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_connect: invalid pcb", pcb != NULL, return ERR_ARG);
   LWIP_ERROR("tcp_connect: invalid ipaddr", ipaddr != NULL, return ERR_ARG);
 
   LWIP_ERROR("tcp_connect: can only connect from state CLOSED", pcb->state == CLOSED, return ERR_ISCONN);
+#if LWIP_MULTI_INSTANCE
+  if (!LWIP_PCB_BINDING_VALID(pcb) || lwip_instance_releasing()) {
+    return ERR_IF;
+  }
+#endif
 
   LWIP_DEBUGF(TCP_DEBUG, ("tcp_connect to port %"U16_F"\n", port));
   ip_addr_set(&pcb->remote_ip, ipaddr);
@@ -1837,6 +1949,7 @@ void
 tcp_setprio(struct tcp_pcb *pcb, u8_t prio)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_setprio: invalid pcb", pcb != NULL, return);
 
@@ -2029,6 +2142,11 @@ tcp_alloc(u8_t prio)
   struct tcp_pcb *pcb;
 
   LWIP_ASSERT_CORE_LOCKED();
+#if LWIP_MULTI_INSTANCE
+  if (lwip_instance_releasing()) {
+    return NULL;
+  }
+#endif
 
   pcb = (struct tcp_pcb *)memp_malloc(MEMP_TCP_PCB);
   if (pcb == NULL) {
@@ -2060,27 +2178,30 @@ tcp_alloc(u8_t prio)
           pcb = (struct tcp_pcb *)memp_malloc(MEMP_TCP_PCB);
           if (pcb != NULL) {
             /* adjust err stats: memp_malloc failed multiple times before */
-            MEMP_STATS_DEC(err, MEMP_TCP_PCB);
+            TCP_PCB_UNDO_ALLOC_ERR();
           }
         }
         if (pcb != NULL) {
           /* adjust err stats: memp_malloc failed multiple times before */
-          MEMP_STATS_DEC(err, MEMP_TCP_PCB);
+          TCP_PCB_UNDO_ALLOC_ERR();
         }
       }
       if (pcb != NULL) {
         /* adjust err stats: memp_malloc failed multiple times before */
-        MEMP_STATS_DEC(err, MEMP_TCP_PCB);
+        TCP_PCB_UNDO_ALLOC_ERR();
       }
     }
     if (pcb != NULL) {
       /* adjust err stats: memp_malloc failed above */
-      MEMP_STATS_DEC(err, MEMP_TCP_PCB);
+      TCP_PCB_UNDO_ALLOC_ERR();
     }
   }
   if (pcb != NULL) {
     /* zero out the whole pcb, so there is no need to initialize members to zero */
     memset(pcb, 0, sizeof(struct tcp_pcb));
+#if LWIP_MULTI_INSTANCE
+    pcb->instance = lwip_instance_current();
+#endif
     pcb->prio = prio;
     pcb->snd_buf = TCP_SND_BUF;
     /* Start with a window that does not need scaling. When window scaling is
@@ -2186,6 +2307,7 @@ void
 tcp_arg(struct tcp_pcb *pcb, void *arg)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   /* This function is allowed to be called for both listen pcbs and
      connection pcbs. */
   if (pcb != NULL) {
@@ -2209,6 +2331,7 @@ void
 tcp_recv(struct tcp_pcb *pcb, tcp_recv_fn recv)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if (pcb != NULL) {
     LWIP_ASSERT("invalid socket state for recv callback", pcb->state != LISTEN);
     pcb->recv = recv;
@@ -2229,6 +2352,7 @@ void
 tcp_sent(struct tcp_pcb *pcb, tcp_sent_fn sent)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if (pcb != NULL) {
     LWIP_ASSERT("invalid socket state for sent callback", pcb->state != LISTEN);
     pcb->sent = sent;
@@ -2255,6 +2379,7 @@ void
 tcp_err(struct tcp_pcb *pcb, tcp_err_fn err)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if (pcb != NULL) {
     LWIP_ASSERT("invalid socket state for err callback", pcb->state != LISTEN);
     pcb->errf = err;
@@ -2275,6 +2400,7 @@ void
 tcp_accept(struct tcp_pcb *pcb, tcp_accept_fn accept)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
   if ((pcb != NULL) && (pcb->state == LISTEN)) {
     struct tcp_pcb_listen *lpcb = (struct tcp_pcb_listen *)pcb;
     lpcb->accept = accept;
@@ -2304,6 +2430,7 @@ void
 tcp_poll(struct tcp_pcb *pcb, tcp_poll_fn poll, u8_t interval)
 {
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   LWIP_ERROR("tcp_poll: invalid pcb", pcb != NULL, return);
   LWIP_ASSERT("invalid socket state for poll", pcb->state != LISTEN);
@@ -2422,13 +2549,20 @@ tcp_next_iss(struct tcp_pcb *pcb)
   LWIP_ASSERT("tcp_next_iss: invalid pcb", pcb != NULL);
   return LWIP_HOOK_TCP_ISN(&pcb->local_ip, pcb->local_port, &pcb->remote_ip, pcb->remote_port);
 #else /* LWIP_HOOK_TCP_ISN */
+#if !LWIP_MULTI_INSTANCE
   static u32_t iss = 6510;
+#endif
 
   LWIP_ASSERT("tcp_next_iss: invalid pcb", pcb != NULL);
   LWIP_UNUSED_ARG(pcb);
 
+#if LWIP_MULTI_INSTANCE
+  lwip_tcp_state()->iss += tcp_ticks;
+  return lwip_tcp_state()->iss;
+#else
   iss += tcp_ticks;       /* XXX */
   return iss;
+#endif
 #endif /* LWIP_HOOK_TCP_ISN */
 }
 
@@ -2498,6 +2632,109 @@ tcp_eff_send_mss_netif(u16_t sendmss, struct netif *outif, const ip_addr_t *dest
 }
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
 
+#if LWIP_MULTI_INSTANCE
+int
+tcp_netif_can_remove(const struct netif *netif)
+{
+  const struct tcp_pcb_listen *lpcb;
+  for (lpcb = tcp_listen_pcbs.listen_pcbs; lpcb != NULL; lpcb = lpcb->next) {
+    if (LWIP_PCB_ON_NETIF(lpcb, netif)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static struct tcp_pcb *
+tcp_find_matching(struct tcp_pcb *pcb, const struct netif *netif, u32_t epoch)
+{
+  for (; pcb != NULL; pcb = pcb->next) {
+    if (epoch ? pcb->reconcile_epoch == epoch : LWIP_PCB_ON_NETIF(pcb, netif)) {
+      return pcb;
+    }
+  }
+  return NULL;
+}
+
+/* A callback can free another candidate or move it from the bound
+ * to the active list. Restart both scans without retaining a next pointer. */
+static void
+tcp_abort_matching(const struct netif *netif, u32_t epoch)
+{
+  struct tcp_pcb *pcb;
+  for (;;) {
+    pcb = tcp_find_matching(tcp_active_pcbs, netif, epoch);
+    if (!pcb) {
+      pcb = tcp_find_matching(tcp_bound_pcbs, netif, epoch);
+    }
+    if (!pcb) {
+      break;
+    }
+    tcp_abort(pcb);
+  }
+}
+
+void
+tcp_netif_removed(const struct netif *netif)
+{
+  struct tcp_pcb *pcb;
+  tcp_abort_matching(netif, 0);
+  /* TIME_WAIT survives an address change, but cannot outlive an exact
+   * interface binding. No error callbacks run on this list. */
+  while ((pcb = tcp_find_matching(tcp_tw_pcbs, netif, 0)) != NULL) {
+    tcp_abort(pcb);
+  }
+}
+
+static int
+tcp_address_matches(const struct tcp_pcb *pcb, const struct netif *netif, const ip_addr_t *old_addr)
+{
+  if (LWIP_PCB_BOUND(pcb) && !LWIP_PCB_ON_NETIF(pcb, netif)) {
+    return 0;
+  }
+#if LWIP_AUTOIP
+  /* Connections to link-local addresses persist (RFC 3927 section 1.9). */
+  if (IP_IS_V4_VAL(pcb->local_ip) && ip4_addr_islinklocal(ip_2_ip4(&pcb->local_ip))) {
+    return 0;
+  }
+#endif
+  return ip_addr_eq(&pcb->local_ip, old_addr);
+}
+
+void
+tcp_netif_ip_addr_changed(const struct netif *netif, const ip_addr_t *old_addr, const ip_addr_t *new_addr)
+{
+  struct tcp_pcb *pcb;
+  unsigned i;
+  u32_t epoch;
+  if (ip_addr_isany(old_addr)) {
+    return;
+  }
+  /* Mark the original candidate set before the first callback. New
+   * connections must survive, even when a pool reuses a marked address. */
+  epoch = ++lwip_tcp_state()->reconcile_epoch;
+  if (epoch == 0) {
+    epoch = ++lwip_tcp_state()->reconcile_epoch;
+  }
+  for (i = 0; i < NUM_TCP_PCB_LISTS_NO_TIME_WAIT; ++i) {
+    for (pcb = *tcp_pcb_lists[i]; pcb != NULL; pcb = pcb->next) {
+      if (tcp_address_matches(pcb, netif, old_addr)) {
+        pcb->reconcile_epoch = epoch;
+      }
+    }
+  }
+  tcp_abort_matching(netif, epoch);
+  for (pcb = tcp_listen_pcbs.pcbs; pcb != NULL; pcb = pcb->next) {
+    if (pcb->reconcile_epoch == epoch) {
+      if (!ip_addr_isany(new_addr) && tcp_address_matches(pcb, netif, old_addr)) {
+        ip_addr_copy(pcb->local_ip, *new_addr);
+      }
+      pcb->reconcile_epoch = 0;
+    }
+  }
+}
+
+#else
 /** Helper function for tcp_netif_ip_addr_changed() that iterates a pcb list */
 static void
 tcp_netif_ip_addr_changed_pcblist(const ip_addr_t *old_addr, struct tcp_pcb *pcb_list)
@@ -2554,6 +2791,7 @@ tcp_netif_ip_addr_changed(const ip_addr_t *old_addr, const ip_addr_t *new_addr)
   }
 }
 
+#endif
 const char *
 tcp_debug_state_str(enum tcp_state s)
 {
@@ -2563,6 +2801,7 @@ tcp_debug_state_str(enum tcp_state s)
 err_t
 tcp_tcp_get_tcp_addrinfo(struct tcp_pcb *pcb, int local, ip_addr_t *addr, u16_t *port)
 {
+  LWIP_ASSERT_OWNER(pcb);
   if (pcb) {
     if (local) {
       if (addr) {
@@ -2751,7 +2990,11 @@ tcp_pcbs_sane(void)
  * to store and load arguments from this index for a given pcb.
  */
 
+#if LWIP_MULTI_INSTANCE
+#define tcp_ext_arg_id (lwip_tcp_state()->ext_arg_id)
+#else
 static u8_t tcp_ext_arg_id;
+#endif
 
 /**
  * @ingroup tcp_raw_extargs
@@ -2802,6 +3045,7 @@ tcp_ext_arg_set_callbacks(struct tcp_pcb *pcb, u8_t id, const struct tcp_ext_arg
   LWIP_ASSERT("callbacks != NULL", callbacks != NULL);
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   pcb->ext_args[id].callbacks = callbacks;
 }
@@ -2820,6 +3064,7 @@ void tcp_ext_arg_set(struct tcp_pcb *pcb, u8_t id, void *arg)
   LWIP_ASSERT("id < LWIP_TCP_PCB_NUM_EXT_ARGS", id < LWIP_TCP_PCB_NUM_EXT_ARGS);
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   pcb->ext_args[id].data = arg;
 }
@@ -2838,6 +3083,7 @@ void *tcp_ext_arg_get(const struct tcp_pcb *pcb, u8_t id)
   LWIP_ASSERT("id < LWIP_TCP_PCB_NUM_EXT_ARGS", id < LWIP_TCP_PCB_NUM_EXT_ARGS);
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(pcb);
 
   return pcb->ext_args[id].data;
 }

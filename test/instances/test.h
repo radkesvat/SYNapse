@@ -14,6 +14,11 @@
   } while (0)
 
 void test_ack(void);
+void test_optional(void);
+void test_ppp(void);
+void test_allocator(void);
+void test_instance(void);
+void test_parallel(void);
 void test_advance(unsigned ms);
 
 #endif

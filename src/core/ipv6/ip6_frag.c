@@ -52,6 +52,24 @@
 
 #include <string.h>
 
+#ifdef LWIP_HOOK_FILENAME
+#include LWIP_HOOK_FILENAME
+#endif
+
+#if LWIP_MULTI_INSTANCE && LWIP_IPV6 && (LWIP_IPV6_REASS || LWIP_IPV6_FRAG)
+#include "lwip/priv/instance.h"
+struct ip6_frag_instance {
+#if LWIP_IPV6_REASS
+  struct ip6_reassdata *head;
+  u16_t count;
+#endif
+#if LWIP_IPV6_FRAG
+  u32_t next_id;
+#endif
+};
+LWIP_INSTANCE_MODULE(ip6_frag, struct ip6_frag_instance);
+#endif
+
 #if LWIP_IPV6 && LWIP_IPV6_REASS  /* don't build if not configured for use in lwipopts.h */
 
 
@@ -100,14 +118,29 @@ PACK_STRUCT_END
 #endif
 
 /* static variables */
+#if LWIP_MULTI_INSTANCE
+#define reassdatagrams (LWIP_INSTANCE_STATE(ip6_frag, struct ip6_frag_instance).head)
+#define ip6_reass_pbufcount (LWIP_INSTANCE_STATE(ip6_frag, struct ip6_frag_instance).count)
+#else
 static struct ip6_reassdata *reassdatagrams;
 static u16_t ip6_reass_pbufcount;
+#endif
 
 /* Forward declarations. */
 static void ip6_reass_free_complete_datagram(struct ip6_reassdata *ipr);
 #if IP_REASS_FREE_OLDEST
 static void ip6_reass_remove_oldest_datagram(struct ip6_reassdata *ipr, int pbufs_needed);
 #endif /* IP_REASS_FREE_OLDEST */
+
+#if LWIP_MULTI_INSTANCE
+void
+lwip_ip6_reass_cleanup(void)
+{
+  while (reassdatagrams != NULL) {
+    ip6_reass_free_complete_datagram(reassdatagrams);
+  }
+}
+#endif
 
 void
 ip6_reass_tmr(void)
@@ -154,7 +187,11 @@ ip6_reass_free_complete_datagram(struct ip6_reassdata *ipr)
   struct ip6_reass_helper *iprh;
 
 #if LWIP_ICMP6
-  if (ipr->p != NULL) {
+  if (ipr->p != NULL
+#if LWIP_MULTI_INSTANCE
+      && !lwip_instance_releasing()
+#endif
+  ) {
     iprh = (struct ip6_reass_helper *)ipr->p->payload;
     if (iprh->start == 0) {
       /* The first fragment was received, send ICMP time exceeded. */
@@ -744,7 +781,10 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
   u16_t newpbuflen = 0;
   u16_t left_to_copy;
 #endif
-  static u32_t identification;
+#if !LWIP_MULTI_INSTANCE && !defined(LWIP_HOOK_IP6_FRAG_ID)
+  static u32_t next_id;
+#endif
+  u32_t identification;
   u16_t left, cop;
   const u16_t mtu = nd6_get_destination_mtu(dest, netif);
   const u16_t nfb = (u16_t)((mtu - (IP6_HLEN + IP6_FRAG_HLEN)) & IP6_FRAG_OFFSET_MASK);
@@ -752,7 +792,13 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
   u16_t last;
   u16_t poff = IP6_HLEN;
 
-  identification++;
+#ifdef LWIP_HOOK_IP6_FRAG_ID
+  identification = LWIP_HOOK_IP6_FRAG_ID();
+#elif LWIP_MULTI_INSTANCE
+  identification = ++LWIP_INSTANCE_STATE(ip6_frag, struct ip6_frag_instance).next_id;
+#else
+  identification = ++next_id;
+#endif
 
   original_ip6hdr = (struct ip6_hdr *)p->payload;
 

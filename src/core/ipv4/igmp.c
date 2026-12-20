@@ -91,6 +91,7 @@ Steve Reynolds
 #include "lwip/ip.h"
 #include "lwip/inet_chksum.h"
 #include "lwip/netif.h"
+#include "lwip/priv/instance.h"
 #include "lwip/stats.h"
 #include "lwip/prot/igmp.h"
 
@@ -104,8 +105,9 @@ static void   igmp_delaying_member(struct igmp_group *group, u8_t maxresp);
 static err_t  igmp_ip_output_if(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *dest, struct netif *netif);
 static void   igmp_send(struct netif *netif, struct igmp_group *group, u8_t type);
 
-static ip4_addr_t     allsystems;
-static ip4_addr_t     allrouters;
+/* The well-known groups are immutable across all stack instances. */
+static const ip4_addr_t allsystems = { PP_HTONL(LWIP_MAKEU32(224, 0, 0, 1)) };
+static const ip4_addr_t allrouters = { PP_HTONL(LWIP_MAKEU32(224, 0, 0, 2)) };
 
 /**
  * Initialize the IGMP module
@@ -114,9 +116,6 @@ void
 igmp_init(void)
 {
   LWIP_DEBUGF(IGMP_DEBUG, ("igmp_init: initializing\n"));
-
-  IP4_ADDR(&allsystems, 224, 0, 0, 1);
-  IP4_ADDR(&allrouters, 224, 0, 0, 2);
 }
 
 /**
@@ -487,6 +486,7 @@ igmp_joingroup_netif(struct netif *netif, const ip4_addr_t *groupaddr)
   struct igmp_group *group;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   /* make sure it is multicast address */
   LWIP_ERROR("igmp_joingroup_netif: attempt to join non-multicast address", ip4_addr_ismulticast(groupaddr), return ERR_VAL;);
@@ -583,6 +583,7 @@ igmp_leavegroup_netif(struct netif *netif, const ip4_addr_t *groupaddr)
   struct igmp_group *group;
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(netif);
 
   /* make sure it is multicast address */
   LWIP_ERROR("igmp_leavegroup_netif: attempt to leave non-multicast address", ip4_addr_ismulticast(groupaddr), return ERR_VAL;);
@@ -760,7 +761,7 @@ igmp_send(struct netif *netif, struct igmp_group *group, u8_t type)
   struct pbuf     *p    = NULL;
   struct igmp_msg *igmp = NULL;
   ip4_addr_t   src  = *IP4_ADDR_ANY4;
-  ip4_addr_t  *dest = NULL;
+  const ip4_addr_t *dest = NULL;
 
   /* IP header + "router alert" option + IGMP header */
   p = pbuf_alloc(PBUF_TRANSPORT, IGMP_MINLEN, PBUF_RAM);

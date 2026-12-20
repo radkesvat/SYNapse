@@ -39,6 +39,7 @@
  */
 
 #include "lwip/opt.h"
+#include "lwip/priv/instance.h"
 
 #if LWIP_IPV4
 
@@ -103,12 +104,24 @@
 #define IP_ACCEPT_LINK_LAYER_ADDRESSING 0
 #endif /* LWIP_DHCP */
 
-/** The IP header ID of the next outgoing IP packet */
+#if LWIP_MULTI_INSTANCE
+struct ip4_instance {
+  u16_t next_id;
+#if LWIP_MULTICAST_TX_OPTIONS
+  u32_t multicast_generation;
+  u8_t multicast_index;
+#endif
+};
+LWIP_INSTANCE_MODULE(ip4, struct ip4_instance);
+#define ip_id (LWIP_INSTANCE_STATE(ip4, struct ip4_instance).next_id)
+#elif !defined(LWIP_HOOK_IP4_ID)
 static u16_t ip_id;
+#endif
 
 #if LWIP_MULTICAST_TX_OPTIONS
-/** The default netif used for multicast */
+#if !LWIP_MULTI_INSTANCE
 static struct netif *ip4_default_multicast_netif;
+#endif
 
 /**
  * @ingroup ip4
@@ -116,7 +129,12 @@ static struct netif *ip4_default_multicast_netif;
 void
 ip4_set_default_multicast_netif(struct netif *default_multicast_netif)
 {
+#if LWIP_MULTI_INSTANCE
+  struct ip4_instance *state = &LWIP_INSTANCE_STATE(ip4, struct ip4_instance);
+  (void)lwip_netif_bind(default_multicast_netif, &state->multicast_index, &state->multicast_generation);
+#else
   ip4_default_multicast_netif = default_multicast_netif;
+#endif
 }
 #endif /* LWIP_MULTICAST_TX_OPTIONS */
 
@@ -158,9 +176,19 @@ ip4_route(const ip4_addr_t *dest)
 
 #if LWIP_MULTICAST_TX_OPTIONS
   /* Use administratively selected interface for multicast by default */
+#if LWIP_MULTI_INSTANCE
+  if (ip4_addr_ismulticast(dest)) {
+    const struct ip4_instance *state = &LWIP_INSTANCE_STATE(ip4, struct ip4_instance);
+    netif = netif_get_by_index(state->multicast_index);
+    if (netif && !netif->removing && netif->generation == state->multicast_generation) {
+      return netif;
+    }
+  }
+#else
   if (ip4_addr_ismulticast(dest) && ip4_default_multicast_netif) {
     return ip4_default_multicast_netif;
   }
+#endif
 #endif /* LWIP_MULTICAST_TX_OPTIONS */
 
   /* bug #54569: in case LWIP_SINGLE_NETIF=1 and LWIP_DEBUGF() disabled, the following loop is optimized away */
@@ -471,6 +499,7 @@ ip4_input(struct pbuf *p, struct netif *inp)
 #endif /* LWIP_RAW */
 
   LWIP_ASSERT_CORE_LOCKED();
+  LWIP_ASSERT_OWNER(inp);
 
   IP_STATS_INC(ip.recv);
   MIB2_STATS_INC(mib2.ipinreceives);
@@ -968,6 +997,12 @@ ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *d
     chk_sum += iphdr->_len;
 #endif /* CHECKSUM_GEN_IP_INLINE */
     IPH_OFFSET_SET(iphdr, 0);
+#ifdef LWIP_HOOK_IP4_ID
+    {
+      const u16_t id = LWIP_HOOK_IP4_ID();
+      IPH_ID_SET(iphdr, lwip_htons(id));
+    }
+#else
     if ((proto == IP_PROTO_TCP) && (p->tot_len <= IP4_MIN_MTU_LENGTH))
     {
       /* For small TCP packets, e.g. protocol handshake,
@@ -980,6 +1015,7 @@ ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *d
       IPH_ID_SET(iphdr, lwip_htons(ip_id));
       ++ip_id;
     }
+#endif
 #if CHECKSUM_GEN_IP_INLINE
     chk_sum += iphdr->_id;
 #endif /* CHECKSUM_GEN_IP_INLINE */

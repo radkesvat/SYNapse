@@ -69,24 +69,32 @@ extern "C" {
 #define IP_PCB_NETIFHINT
 #endif /* LWIP_NETIF_USE_HINTS */
 
+#if LWIP_MULTI_INSTANCE
+#define IP_PCB_INSTANCE                                                                                      \
+  struct lwip_instance *instance;                                                                            \
+  u32_t netif_generation;
+#else
+#define IP_PCB_INSTANCE
+#endif
+
 /** This is the common part of all PCB types. It needs to be at the
    beginning of a PCB type definition. It is located here so that
    changes to this common part are made in one location instead of
    having to change all PCB structs. */
-#define IP_PCB                             \
-  /* ip addresses in network byte order */ \
-  ip_addr_t local_ip;                      \
-  ip_addr_t remote_ip;                     \
-  /* Bound netif index */                  \
-  u8_t netif_idx;                          \
-  /* Socket options */                     \
-  u8_t so_options;                         \
-  /* Type Of Service */                    \
-  u8_t tos;                                \
-  /* Time To Live */                       \
-  u8_t ttl                                 \
-  /* link layer address resolution hint */ \
-  IP_PCB_NETIFHINT
+#define IP_PCB                                                                                               \
+  IP_PCB_INSTANCE                                                                                            \
+  /* ip addresses in network byte order */                                                                   \
+  ip_addr_t local_ip;                                                                                        \
+  ip_addr_t remote_ip;                                                                                       \
+  /* Bound netif index */                                                                                    \
+  u8_t netif_idx;                                                                                            \
+  /* Socket options */                                                                                       \
+  u8_t so_options;                                                                                           \
+  /* Type Of Service */                                                                                      \
+  u8_t tos;                                                                                                  \
+  /* Time To Live */                                                                                         \
+  u8_t ttl /* link layer address resolution hint */                                                          \
+      IP_PCB_NETIFHINT
 
 struct ip_pcb {
   /* Common members of all PCB types */
@@ -136,8 +144,12 @@ struct ip_globals
   /** Destination IP address of current_header */
   ip_addr_t current_iphdr_dest;
 };
+#if LWIP_MULTI_INSTANCE
+struct ip_globals *lwip_instance_ip_data(void);
+#define ip_data (*lwip_instance_ip_data())
+#else
 extern struct ip_globals ip_data;
-
+#endif
 
 /** Get the interface that accepted the current packet.
  * This may or may not be the receiving netif, depending on your netif/network setup.

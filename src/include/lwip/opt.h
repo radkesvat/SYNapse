@@ -88,6 +88,28 @@
 #if !defined NO_SYS || defined __DOXYGEN__
 #define NO_SYS                          0
 #endif
+
+/**
+ * Build independent, caller-driven raw API stacks. Each instance has one
+ * owner. See lwip/instance.h. Leave off for the normal lwip_init() and
+ * tcpip_init() APIs, including threaded sockets and Netconn.
+ */
+#if !defined LWIP_MULTI_INSTANCE || defined __DOXYGEN__
+#define LWIP_MULTI_INSTANCE 0
+#endif
+
+/**
+ * Share synchronized allocation pools across instances. By default the
+ * built-in heap and pools are private and part of the caller's storage.
+ */
+#if !defined LWIP_INSTANCE_SHARED_MEMORY || defined __DOXYGEN__
+#define LWIP_INSTANCE_SHARED_MEMORY 0
+#endif
+
+/** Include the optional bridge and 6LoWPAN drivers in multi-instance builds. */
+#if !defined LWIP_INSTANCE_EXTRA_NETIFS || defined __DOXYGEN__
+#define LWIP_INSTANCE_EXTRA_NETIFS 0
+#endif
 /**
  * @}
  */
@@ -223,10 +245,22 @@
  * - If @ref LWIP_TCPIP_CORE_LOCKING = 0: function is called from TCPIP thread
  * @see @ref multithreading
  */
+#if LWIP_MULTI_INSTANCE
+#ifdef __cplusplus
+extern "C" {
+#endif
+void lwip_instance_assert_current(void);
+#ifdef __cplusplus
+}
+#endif
+#endif
 #if !defined LWIP_ASSERT_CORE_LOCKED || defined __DOXYGEN__
+#if LWIP_MULTI_INSTANCE
+#define LWIP_ASSERT_CORE_LOCKED() lwip_instance_assert_current()
+#else
 #define LWIP_ASSERT_CORE_LOCKED()
 #endif
-
+#endif
 
 /**
  * @}
@@ -292,12 +326,22 @@
 #endif
 
 /**
- * MEM_ALIGNMENT: should be set to the alignment of the CPU
+ * MEM_ALIGNMENT: should be set to the alignment of the CPU. For multi-instance
+ * builds, set this to at least the alignment of a pointer on your port.
+ * The default uses the pointer size on compilers that report it.
  *    4 byte alignment -> \#define MEM_ALIGNMENT 4
  *    2 byte alignment -> \#define MEM_ALIGNMENT 2
  */
 #if !defined MEM_ALIGNMENT || defined __DOXYGEN__
+#if LWIP_MULTI_INSTANCE && defined(__SIZEOF_POINTER__)
+#define MEM_ALIGNMENT __SIZEOF_POINTER__
+#elif LWIP_MULTI_INSTANCE && defined(_WIN64)
+#define MEM_ALIGNMENT 8
+#elif LWIP_MULTI_INSTANCE && defined(_WIN32)
+#define MEM_ALIGNMENT 4
+#else
 #define MEM_ALIGNMENT                   1
+#endif
 #endif
 
 /**
@@ -1284,7 +1328,7 @@
 /**
  * Allow the owner to coalesce ordinary in-order ACKs during a synchronous
  * receive burst with tcp_ack_batch_begin() and tcp_ack_batch_end().
- * No batch is started automatically.
+ * Independent of LWIP_MULTI_INSTANCE. No batch is started automatically.
  */
 #if !defined LWIP_TCP_ACK_BATCH || defined __DOXYGEN__
 #define LWIP_TCP_ACK_BATCH 0
@@ -2839,6 +2883,17 @@
  * Hooks are undefined by default, define them to a function if you need them.
  * @{
  */
+
+/**
+ * LWIP_HOOK_IP4_ID() and LWIP_HOOK_IP6_FRAG_ID(): Return the next
+ * host-order IPv4 (u16_t) or IPv6 fragment (u32_t) identification.
+ * By default instances count independently. Ports with a common external
+ * address can supply synchronized generators shared across owners.
+ */
+#ifdef __DOXYGEN__
+#define LWIP_HOOK_IP4_ID()
+#define LWIP_HOOK_IP6_FRAG_ID()
+#endif
 
 /**
  * LWIP_HOOK_TCP_ACK_BATCH_BLOCKED(pcb): An additional recovery algorithm
