@@ -1017,6 +1017,15 @@ static void test_tcp_tx_full_window_lost(u8_t zero_window_probe_from_unsent)
       pbuf_free(txcounters.tx_packets);
       txcounters.tx_packets = NULL;
     }
+    /* The receiver accepts the only queued byte and keeps its window
+     * closed. No further persist probe is needed. */
+    p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 1, TCP_ACK, 0);
+    EXPECT_RET(p != NULL);
+    test_tcp_input(p, &netif);
+    EXPECT_RET(pcb->unsent == NULL && pcb->unacked == NULL);
+    EXPECT(pcb->persist_backoff == 0);
+    tcp_slowtmr();
+    EXPECT(txcounters.num_tx_calls == 1);
   }
 
   /* make sure the pcb is freed */

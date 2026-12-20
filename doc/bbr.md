@@ -113,6 +113,8 @@ Call `tcp_get_congestion_info(pcb, &info)` with a `struct tcp_cc_info` on the ow
 
 During an upward bandwidth probe, BBRv3 remembers whether the sender filled its congestion window at any point in the packet-timed round. When ACKs arrive together, later ACKs in the same round can still contribute to growing the long-term flight limit, even if the pacer has yet to refill the window. A new round starts with a fresh observation.
 
+A zero-window probe can deliver a new byte without producing a rate or RTT sample. If the ACK empties the send queue, TCP stops the persist timer before calling the application's sent callback. Data queued by that callback starts a fresh persist interval if the peer's window remains closed.
+
 A timeout can reduce `in_flight` to zero while the original packets are still on the way. A retry preserves the sampling timestamps from the most recent delivery or, before the first delivery, from the first send. If the ACK arrives less than one minimum RTT after the retry selected for the sample, the sender credits the delivered bytes and skips the rate estimate.
 
 After a timeout, [new SACK reports](instances.md#reading-delivery-reports) can credit original transmissions still waiting for retry. For example, suppose four 1,000-byte segments were sent and the first was retried. An ACK of segment 1 with a SACK of segments 3 and 4 brings the delivered count to 3,000 bytes. After the sender retries segment 2, it has 1,000 bytes in flight and has sent six data packets in total. The final cumulative ACK brings the count to 4,000 bytes.

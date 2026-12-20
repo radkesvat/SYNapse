@@ -1403,11 +1403,14 @@ tcp_receive(struct tcp_pcb *pcb)
 
       pcb->polltmr = 0;
 
-#if TCP_OVERSIZE
       if (pcb->unsent == NULL) {
+        /* An ACK can consume the last queued byte via a zero-window
+         * probe. End persist before a sent callback can queue new data. */
+        pcb->persist_backoff = 0;
+#if TCP_OVERSIZE
         pcb->unsent_oversize = 0;
-      }
 #endif /* TCP_OVERSIZE */
+      }
 
 #if LWIP_IPV6 && LWIP_ND6_TCP_REACHABILITY_HINTS
       if (ip_current_is_v6()) {
