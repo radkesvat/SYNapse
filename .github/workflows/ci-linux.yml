@@ -28,6 +28,8 @@ jobs:
     - name: Build unit tests with make
       run: make -C contrib/ports/unix/check
     - name: Run unit tests
+      env:
+        UBSAN_OPTIONS: halt_on_error=1
       run: make -C contrib/ports/unix/check check
 
     - name: Run cmake
