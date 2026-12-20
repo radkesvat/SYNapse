@@ -50,6 +50,7 @@
 #include "lwip/err.h"
 #include "lwip/ip6.h"
 #include "lwip/ip6_addr.h"
+#include "lwip/priv/tcp_cc.h"
 #include "lwip/priv/tcp_pacing.h"
 
 #ifdef __cplusplus
@@ -207,6 +208,30 @@ struct tcp_pcb_ext_args {
 typedef u16_t tcpflags_t;
 #define TCP_ALLFLAGS 0xffffU
 
+#if LWIP_TCP_CC
+/** Congestion control state reported by tcp_get_congestion_info(). */
+enum tcp_cc_mode { TCP_CC_INACTIVE, TCP_CC_STARTUP, TCP_CC_DRAIN, TCP_CC_PROBE_BW, TCP_CC_PROBE_RTT };
+
+/** Sender measurements in payload bytes, bytes per second and microseconds. */
+struct tcp_cc_info {
+  u64_t delivered;
+  u64_t lost;
+  u64_t bandwidth;
+  u64_t pacing_rate;
+  u32_t min_rtt_us;
+  u32_t in_flight;
+  u32_t cwnd;
+  u32_t send_quantum;
+  u8_t algorithm;
+  u8_t mode;
+  u8_t in_recovery;
+  u8_t app_limited;
+};
+#define TCP_PCB_CC u8_t cc_id;
+#else
+#define TCP_PCB_CC
+#endif
+
 /**
  * members common to struct tcp_pcb and struct tcp_listen_pcb
  */
@@ -222,6 +247,7 @@ typedef u16_t tcpflags_t;
   TCP_PCB_EXTARGS                                                                                            \
   enum tcp_state state; /* TCP state */                                                                      \
   u8_t prio;                                                                                                 \
+  TCP_PCB_CC                                                                                                 \
   /* ports are in host byte order */                                                                         \
   u16_t local_port
 
@@ -368,6 +394,9 @@ struct tcp_pcb {
   /* congestion avoidance/control variables */
   tcpwnd_size_t cwnd;
   tcpwnd_size_t ssthresh;
+#if LWIP_TCP_CC
+  struct tcp_cc cc;
+#endif
 #if LWIP_TCP_PACING
   struct tcp_pacing pacing;
 #endif
@@ -470,6 +499,12 @@ err_t lwip_tcp_event(void *arg, struct tcp_pcb *pcb,
 /* Application program's interface: */
 struct tcp_pcb * tcp_new     (void);
 struct tcp_pcb * tcp_new_ip_type (u8_t type);
+
+#if LWIP_TCP_CC
+err_t tcp_set_congestion_control(struct tcp_pcb *pcb, u8_t algorithm);
+u8_t tcp_get_congestion_control(const struct tcp_pcb *pcb);
+err_t tcp_get_congestion_info(const struct tcp_pcb *pcb, struct tcp_cc_info *info);
+#endif
 
 void             tcp_arg     (struct tcp_pcb *pcb, void *arg);
 #if LWIP_CALLBACK_API

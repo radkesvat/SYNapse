@@ -273,6 +273,9 @@ struct tcp_seg {
 #if LWIP_TCP_RACK
   u32_t rack_xmit_ms; /* last successful transmission, including time zero */
 #endif
+#if LWIP_TCP_CC
+  struct tcp_rate_tx rate;
+#endif
   struct tcp_hdr *tcphdr;  /* the TCP header */
 };
 

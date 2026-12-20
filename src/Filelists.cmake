@@ -55,6 +55,8 @@ set(lwipcore_SRCS
     ${LWIP_DIR}/src/core/tcp.c
     ${LWIP_DIR}/src/core/tcp_in.c
     ${LWIP_DIR}/src/core/tcp_out.c
+    ${LWIP_DIR}/src/core/tcp_cc.c
+    ${LWIP_DIR}/src/core/tcp_rate.c
     ${LWIP_DIR}/src/core/tcp_pacing.c
     ${LWIP_DIR}/src/core/tcp_rack.c
     ${LWIP_DIR}/src/core/timeouts.c

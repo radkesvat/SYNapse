@@ -1145,6 +1145,9 @@ tcp_listen_with_backlog_and_err(struct tcp_pcb *pcb, u8_t backlog, err_t *err)
   lpcb->local_port = pcb->local_port;
   lpcb->state = LISTEN;
   lpcb->prio = pcb->prio;
+#if LWIP_TCP_CC
+  lpcb->cc_id = pcb->cc_id;
+#endif
   lpcb->so_options = pcb->so_options;
   lpcb->netif_idx = pcb->netif_idx;
   lpcb->ttl = pcb->ttl;
@@ -1601,13 +1604,16 @@ tcp_slowtmr_start:
             /* Reset the retransmission timer. */
             pcb->rtime = 0;
 
-            /* Reduce congestion window and ssthresh. */
-            eff_wnd = LWIP_MIN(pcb->cwnd, pcb->snd_wnd);
-            pcb->ssthresh = eff_wnd >> 1;
-            if (pcb->ssthresh < (tcpwnd_size_t)(pcb->mss << 1)) {
-              pcb->ssthresh = (tcpwnd_size_t)(pcb->mss << 1);
+            /* An active controller saw the loss in RTO preparation while
+             * the original segment snapshots were still available. */
+            if (!tcp_cc_active(pcb)) {
+              eff_wnd = LWIP_MIN(pcb->cwnd, pcb->snd_wnd);
+              pcb->ssthresh = eff_wnd >> 1;
+              if (pcb->ssthresh < (tcpwnd_size_t)(pcb->mss << 1)) {
+                pcb->ssthresh = (tcpwnd_size_t)(pcb->mss << 1);
+              }
+              pcb->cwnd = pcb->mss;
             }
-            pcb->cwnd = pcb->mss;
             LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_slowtmr: cwnd %"TCPWNDSIZE_F
                                          " ssthresh %"TCPWNDSIZE_F"\n",
                                          pcb->cwnd, pcb->ssthresh));
@@ -2241,6 +2247,9 @@ tcp_alloc(u8_t prio)
     connection is established. To avoid these complications, we set ssthresh to the
     largest effective cwnd (amount of in-flight data) that the sender can have. */
     pcb->ssthresh = TCP_SND_BUF;
+#if LWIP_TCP_CC
+    pcb->cc_id = TCP_DEFAULT_CC;
+#endif
 
 #if LWIP_CALLBACK_API
     pcb->recv = tcp_recv_null;

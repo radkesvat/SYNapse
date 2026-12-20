@@ -123,8 +123,14 @@ PACK_STRUCT_END
 #if LWIP_TCP_RACK && !LWIP_HAVE_INT64
 #error "LWIP_TCP_RACK requires LWIP_HAVE_INT64 for recovery arithmetic"
 #endif
-#if LWIP_TCP_PACING && (!LWIP_TCP || !LWIP_HAVE_INT64)
-#error "TCP pacing requires LWIP_TCP and LWIP_HAVE_INT64"
+#if (LWIP_TCP_CC || LWIP_TCP_PACING) && (!LWIP_TCP || !LWIP_HAVE_INT64)
+#error "TCP congestion controllers and pacing require LWIP_TCP and LWIP_HAVE_INT64"
+#endif
+#if LWIP_TCP_CC && !LWIP_TCP_PACING
+#error "LWIP_TCP_CC requires LWIP_TCP_PACING"
+#endif
+#if TCP_DEFAULT_CC != TCP_CC_CLASSIC
+#error "TCP_DEFAULT_CC must select a compiled-in TCP congestion controller"
 #endif
 #ifndef BYTE_ORDER
 #error "BYTE_ORDER is not defined, you have to define it in your cc.h"

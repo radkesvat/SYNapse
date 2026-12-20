@@ -25,5 +25,6 @@ void test_parallel(void);
 void test_advance(unsigned ms);
 void test_advance_us(unsigned us);
 void test_pacing(void);
+void test_rate(void);
 
 #endif

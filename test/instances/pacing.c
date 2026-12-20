@@ -334,6 +334,9 @@ paced_output(void)
   netif_set_link_up(&netif);
   pcb = tcp_new();
   CHECK(pcb);
+#if LWIP_TCP_CC
+  CHECK(tcp_set_congestion_control(pcb, TCP_CC_CLASSIC) == ERR_OK);
+#endif
   tcp_bind_netif(pcb, &netif);
   CHECK(tcp_connect(pcb, &peer, 80, NULL) == ERR_OK);
   test_tcp_input(&netif, test_tcp_packet(&netif, ip_2_ip4(&peer), pcb->local_port, 500, pcb->snd_nxt, 65535,

@@ -70,8 +70,8 @@ rack_probe_pending(const struct tcp_pcb *pcb)
   return rack_has(pcb, TCP_RACK_PROBED) && pcb->rack_probe_bytes == 0;
 }
 
-static int
-rack_is_pending_probe(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
+int
+tcp_rack_is_probe(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
 {
   return rack_probe_pending(pcb) && rack_seg_end(seg) == pcb->rack_probe_end_seq;
 }
@@ -156,8 +156,15 @@ rack_check_undo(struct tcp_pcb *pcb, u32_t ackno)
       !TCP_SEQ_LT(pcb->rack_ts_ecr, pcb->rack_retrans_stamp)) {
     return;
   }
-  pcb->cwnd = LWIP_MAX(pcb->cwnd, pcb->rack_undo_cwnd);
-  pcb->ssthresh = LWIP_MAX(pcb->ssthresh, pcb->rack_undo_ssthresh);
+#if LWIP_TCP_CC
+  if (tcp_cc_active(pcb)) {
+    tcp_cc_recovery_end(pcb, TCP_CC_UNDO);
+  } else
+#endif
+  {
+    pcb->cwnd = LWIP_MAX(pcb->cwnd, pcb->rack_undo_cwnd);
+    pcb->ssthresh = LWIP_MAX(pcb->ssthresh, pcb->rack_undo_ssthresh);
+  }
   pcb->rack_state &= (u16_t) ~(TCP_RACK_RECOVERY | TCP_RACK_STAMPED);
   pcb->rack_state |= TCP_RACK_REORDERED;
   pcb->rack_prr_credit = 0;
@@ -197,10 +204,25 @@ rack_finish_delivery(struct tcp_pcb *pcb, u32_t ackno, const struct rack_ack_del
 
 #endif /* LWIP_TCP_RACK */
 
-/* Called before normal ACK processing unlinks cumulatively ACKed segments.
- * The caller validates ackno against the original [lastack, snd_nxt]. */
+#if LWIP_TCP_CC
+/* Keep the scoreboard usable without collecting a rate sample. */
 void
 tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks)
+{
+  tcp_rack_on_ack_sample(pcb, ackno, sacks, NULL);
+}
+#endif
+
+/* Called before normal ACK processing unlinks cumulatively ACKed segments.
+ * The caller validates ackno against the original [lastack, snd_nxt]. */
+#if LWIP_TCP_CC
+void
+tcp_rack_on_ack_sample(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks,
+                       struct tcp_rate_sample *sample)
+#else
+void
+tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks)
+#endif
 {
   struct tcp_seg *seg;
   u8_t i;
@@ -277,6 +299,11 @@ tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *
         continue;
       }
       s->rack_flags |= TCP_SEG_SACKED;
+#if LWIP_TCP_CC
+      if (sample != NULL) {
+        tcp_rate_sacked(pcb, sample, s);
+      }
+#endif
       if (pcb->rack_sacked_out < 0xffffU) {
         ++pcb->rack_sacked_out;
       }
@@ -375,8 +402,21 @@ rack_delay(u32_t now, u32_t sent, u32_t interval)
   return elapsed >= interval ? 0 : interval - elapsed;
 }
 
-/* Mark losses without moving segments between queues. Congestion responds
- * only once, until the ACK covers all data sent before recovery began. */
+/* Notify the controller about each loss, including losses first found
+ * by a timer or during an existing recovery. */
+static void
+rack_mark_lost(struct tcp_pcb *pcb, struct tcp_seg *seg)
+{
+  seg->rack_flags |= TCP_SEG_LOST;
+  pcb->rack_lost_bytes += TCP_TCPLEN(seg);
+#if LWIP_TCP_CC
+  if (tcp_cc_active(pcb)) {
+    tcp_cc_recovery_start(pcb, seg);
+  }
+#endif
+}
+
+/* Mark losses without moving segments between queues. */
 static int
 rack_detect_loss(struct tcp_pcb *pcb, u32_t now)
 {
@@ -390,8 +430,7 @@ rack_detect_loss(struct tcp_pcb *pcb, u32_t now)
       break;
     }
     if (rack_loss_candidate(pcb, seg) && !rack_delay(now, seg->rack_xmit_ms, interval)) {
-      seg->rack_flags |= TCP_SEG_LOST;
-      pcb->rack_lost_bytes += TCP_TCPLEN(seg);
+      rack_mark_lost(pcb, seg);
     }
   }
   if (!pcb->rack_lost_bytes || tcp_rack_in_recovery(pcb)) {
@@ -403,7 +442,9 @@ rack_detect_loss(struct tcp_pcb *pcb, u32_t now)
   pcb->rack_undo_ssthresh = pcb->ssthresh;
 #endif
   pcb->rack_recover = pcb->snd_nxt;
-  pcb->ssthresh = rack_reduced_threshold(pcb);
+  if (!tcp_cc_active(pcb)) {
+    pcb->ssthresh = rack_reduced_threshold(pcb);
+  }
   pcb->rack_recover_fs = LWIP_MAX(pcb->snd_nxt - pcb->lastack, 1U);
   pcb->rack_prr_delivered = 0;
   pcb->rack_prr_out = 0;
@@ -482,8 +523,7 @@ sack_check_reneging(struct tcp_pcb *pcb)
   }
   sack_clear_marks(pcb, TCP_SEG_SACKED);
 #if LWIP_TCP_RACK
-  head->rack_flags |= TCP_SEG_LOST;
-  pcb->rack_lost_bytes += TCP_TCPLEN(head);
+  rack_mark_lost(pcb, head);
 #endif
 }
 
@@ -502,7 +542,16 @@ tcp_rack_after_ack(struct tcp_pcb *pcb, int duplicate_ack, const struct tcp_sack
   if (was_recovering && TCP_SEQ_GEQ(pcb->lastack, pcb->rack_recover)) {
     pcb->rack_state &= (u16_t) ~(TCP_RACK_RECOVERY | TCP_RACK_STAMPED | TCP_RACK_UNDO_PENDING);
     pcb->rack_prr_credit = 0;
-    pcb->cwnd = pcb->ssthresh;
+#if LWIP_TCP_CC
+    if (tcp_cc_active(pcb)) {
+      if (!(pcb->flags & TF_RTO)) {
+        tcp_cc_recovery_end(pcb, TCP_CC_RECOVERY_END);
+      }
+    } else
+#endif
+    {
+      pcb->cwnd = pcb->ssthresh;
+    }
   }
   if (rack_has(pcb, TCP_RACK_RETRANS_BOUND_VALID) &&
       TCP_SEQ_GEQ(pcb->lastack, pcb->rack_retransmit_high_seq)) {
@@ -511,11 +560,20 @@ tcp_rack_after_ack(struct tcp_pcb *pcb, int duplicate_ack, const struct tcp_sack
   sack_check_reneging(pcb);
   entered = rack_detect_loss(pcb, sys_now());
   if (tcp_rack_in_recovery(pcb)) {
-    rack_update_recovery_window(pcb, entered);
+    if (!tcp_cc_active(pcb)) {
+      rack_update_recovery_window(pcb, entered);
+    }
   } else if (probe_repaired_loss && !was_recovering) {
-    pcb->ssthresh = rack_reduced_threshold(pcb);
-    pcb->cwnd = pcb->ssthresh;
-    pcb->bytes_acked = 0;
+#if LWIP_TCP_CC
+    if (tcp_cc_active(pcb)) {
+      tcp_cc_probe_repaired(pcb);
+    } else
+#endif
+    {
+      pcb->ssthresh = rack_reduced_threshold(pcb);
+      pcb->cwnd = pcb->ssthresh;
+      pcb->bytes_acked = 0;
+    }
   }
   if (pcb->lastack == pcb->snd_nxt && !pcb->unacked) {
     pcb->rack_state &= (u16_t)~TCP_RACK_SAMPLED;
@@ -598,9 +656,14 @@ tcp_rack_on_timer(struct tcp_pcb *pcb)
   if (!tcp_rack_active(pcb) || pcb->unacked == NULL) {
     return 0;
   }
+#if LWIP_TCP_CC
+  if (tcp_cc_active(pcb)) {
+    tcp_rate_check_app_limited(pcb, tcp_now_us());
+  }
+#endif
   now = sys_now();
   sack_check_reneging(pcb);
-  if (rack_detect_loss(pcb, now)) {
+  if (rack_detect_loss(pcb, now) && !tcp_cc_active(pcb)) {
     rack_update_recovery_window(pcb, 1);
   }
   if (!tcp_rack_output_pending(pcb) && !rack_probe_delay(pcb, now)) {
@@ -624,7 +687,7 @@ int
 tcp_rack_retry_pending(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
 {
   return !(seg->rack_flags & TCP_SEG_SACKED) &&
-         ((seg->rack_flags & TCP_SEG_LOST) || rack_is_pending_probe(pcb, seg));
+         ((seg->rack_flags & TCP_SEG_LOST) || tcp_rack_is_probe(pcb, seg));
 }
 #endif /* LWIP_TCP_RACK */
 
@@ -639,7 +702,7 @@ tcp_rack_sendable(const struct tcp_pcb *pcb, const struct tcp_seg *seg, u32_t wn
     if (end - pcb->lastack > pcb->snd_wnd) {
       return 0;
     }
-    if (rack_is_pending_probe(pcb, seg)) {
+    if (tcp_rack_is_probe(pcb, seg)) {
       return 1;
     }
     if (tcp_rack_in_recovery(pcb)) {
@@ -676,13 +739,18 @@ tcp_rack_on_transmit(struct tcp_pcb *pcb, struct tcp_seg *seg, u32_t now)
   }
   if (len && sent_before) {
 #if LWIP_TCP_TIMESTAMPS
-    if (tcp_rack_in_recovery(pcb)) {
+    /* A timeout retransmits from unsent. For a model-based controller
+     * only undo that timeout if one ACK covers the whole old flight
+     * before a second retry, with an echo older than the first retry. */
+    int timeout = tcp_cc_active(pcb) && tcp_rack_active(pcb) && (pcb->flags & TF_RTO);
+    if (tcp_rack_in_recovery(pcb) || timeout) {
       u32_t end = rack_seg_end(seg);
+      int first = timeout ? (pcb->unacked == NULL && seg == pcb->unsent) : seg == pcb->unacked;
       if (!rack_has(pcb, TCP_RACK_STAMPED) && (pcb->flags & TF_TIMESTAMP) && (seg->flags & TF_SEG_OPTS_TS) &&
-          !(seg->rack_flags & TCP_SEG_RETRANS) && seg == pcb->unacked &&
+          !(seg->rack_flags & TCP_SEG_RETRANS) && first &&
           TCP_SEQ_BETWEEN(pcb->lastack, lwip_ntohl(seg->tcphdr->seqno), end - 1U)) {
         pcb->rack_retrans_stamp = now;
-        pcb->rack_undo_end_seq = end;
+        pcb->rack_undo_end_seq = timeout ? pcb->rto_end : end;
         pcb->rack_state |= TCP_RACK_UNDO_PENDING;
       } else {
         pcb->rack_state &= (u16_t)~TCP_RACK_UNDO_PENDING;
@@ -695,12 +763,12 @@ tcp_rack_on_transmit(struct tcp_pcb *pcb, struct tcp_seg *seg, u32_t now)
   if (seg->rack_flags & TCP_SEG_LOST) {
     pcb->rack_lost_bytes -= len;
   }
-  if (rack_is_pending_probe(pcb, seg)) {
+  if (tcp_rack_is_probe(pcb, seg)) {
     pcb->rack_probe_bytes = len;
     pcb->rack_state &= (u16_t)~TCP_RACK_PROBE_FRESH_RTT;
     pcb->rack_state |= TCP_RACK_PROBE_UNRESOLVED;
   }
-  if (tcp_rack_in_recovery(pcb)) {
+  if (tcp_rack_in_recovery(pcb) && !tcp_cc_active(pcb)) {
     pcb->rack_prr_out += len;
     pcb->rack_prr_credit -= LWIP_MIN(pcb->rack_prr_credit, len);
   }

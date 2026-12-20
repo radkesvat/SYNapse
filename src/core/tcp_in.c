@@ -86,6 +86,9 @@ struct tcp_input_state {
   u8_t flags;
   u8_t recv_flags;
   struct pbuf *recv_data;
+#if LWIP_TCP_CC
+  struct tcp_rate_sample sample;
+#endif
 #if LWIP_TCP_SACK_IN
   /* The option belongs to this input segment. Only the resulting delivery
    * marks need to persist on the send queue after processing the ACK. */
@@ -691,6 +694,9 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
     ip_addr_copy(npcb->local_ip, *ip_current_dest_addr());
     ip_addr_copy(npcb->remote_ip, *ip_current_src_addr());
     npcb->local_port = pcb->local_port;
+#if LWIP_TCP_CC
+    npcb->cc_id = pcb->cc_id;
+#endif
     npcb->remote_port = tcp_in.tcphdr->src;
     npcb->state = SYN_RCVD;
     npcb->rcv_nxt = tcp_in.seqno + 1;
@@ -889,6 +895,9 @@ tcp_process(struct tcp_pcb *pcb)
         pcb->lastack = tcp_in.ackno;
         pcb->snd_wnd = tcp_in.tcphdr->wnd;
         pcb->snd_wnd_max = pcb->snd_wnd;
+        /* The SYN-ACK's right edge is relative to the acknowledged SYN.
+         * Otherwise the first duplicate ACK looks like a window update. */
+        pcb->snd_wl2 = tcp_in.ackno;
         pcb->snd_wl1 = tcp_in.seqno - 1; /* initialise to seqno - 1 to force window update */
         pcb->state = ESTABLISHED;
 
@@ -897,6 +906,9 @@ tcp_process(struct tcp_pcb *pcb)
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
 
         pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
+#if LWIP_TCP_CC
+        tcp_cc_established(pcb);
+#endif
         LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_process (SENT): cwnd %"TCPWNDSIZE_F
                                      " ssthresh %"TCPWNDSIZE_F"\n",
                                      pcb->cwnd, pcb->ssthresh));
@@ -977,6 +989,11 @@ tcp_process(struct tcp_pcb *pcb)
         /* expected ACK number? */
         if (TCP_SEQ_BETWEEN(tcp_in.ackno, pcb->lastack + 1, pcb->snd_nxt)) {
           pcb->state = ESTABLISHED;
+#if LWIP_TCP_CC
+          /* A server can select the controller in its accept callback. */
+          pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
+          tcp_cc_established(pcb);
+#endif
           LWIP_DEBUGF(TCP_DEBUG, ("TCP connection established %" U16_F " -> %" U16_F ".\n",
                                   tcp_in.inseg.tcphdr->src, tcp_in.inseg.tcphdr->dest));
 #if LWIP_CALLBACK_API || TCP_LISTEN_BACKLOG
@@ -1011,7 +1028,9 @@ tcp_process(struct tcp_pcb *pcb)
             tcp_in.recv_acked--;
           }
 
-          pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
+          if (!tcp_cc_active(pcb)) {
+            pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
+          }
           LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_process (SYN_RCVD): cwnd %"TCPWNDSIZE_F
                                        " ssthresh %"TCPWNDSIZE_F"\n",
                                        pcb->cwnd, pcb->ssthresh));
@@ -1206,11 +1225,20 @@ tcp_receive(struct tcp_pcb *pcb)
   LWIP_ASSERT("tcp_receive: wrong state", pcb->state >= ESTABLISHED);
 
   if (tcp_in.flags & TCP_ACK) {
+#if LWIP_TCP_CC
+    struct tcp_rate_sample *sample = NULL;
+#endif
 #if LWIP_TCP_SACK_IN
     /* Validate before the cumulative ACK moves lastack or frees segments.
      * An ACK at lastack can still report new selectively delivered bytes. */
     const int sack_ack = tcp_sack_active(pcb) && TCP_SEQ_BETWEEN(tcp_in.ackno, pcb->lastack, pcb->snd_nxt);
     int duplicate_ack = 0;
+#endif
+#if LWIP_TCP_CC
+    if (tcp_cc_active(pcb) && TCP_SEQ_BETWEEN(tcp_in.ackno, pcb->lastack, pcb->snd_nxt)) {
+      sample = &tcp_in.sample;
+      tcp_rate_ack_begin(pcb, sample, tcp_in.ackno);
+    }
 #endif
     right_wnd_edge = pcb->snd_wnd + pcb->snd_wl2;
 
@@ -1247,7 +1275,11 @@ tcp_receive(struct tcp_pcb *pcb)
       pcb->rack_ack_wnd = tcp_in.tcphdr->wnd;
       pcb->rack_state |= TCP_RACK_ACK_WND_VALID;
 #endif
+#if LWIP_TCP_CC
+      tcp_rack_on_ack_sample(pcb, tcp_in.ackno, &tcp_in.sacks, sample);
+#else
       tcp_rack_on_ack(pcb, tcp_in.ackno, &tcp_in.sacks);
+#endif
     }
 #endif
 
@@ -1285,7 +1317,7 @@ tcp_receive(struct tcp_pcb *pcb)
                 ++pcb->dupacks;
               }
               if (pcb->dupacks >= 3 && !tcp_rack_active(pcb)) {
-                if (pcb->dupacks > 3) {
+                if (pcb->dupacks > 3 && !tcp_cc_active(pcb)) {
                   TCP_WND_INC(pcb->cwnd, pcb->mss);
                 }
                 /* RACK handles its own loss detection and recovery window. */
@@ -1304,7 +1336,9 @@ tcp_receive(struct tcp_pcb *pcb)
          slow start threshold. */
       if (pcb->flags & TF_INFR) {
         tcp_clear_flags(pcb, TF_INFR);
-        pcb->cwnd = pcb->ssthresh;
+        if (!tcp_cc_active(pcb)) {
+          pcb->cwnd = pcb->ssthresh;
+        }
         pcb->bytes_acked = 0;
       }
 
@@ -1323,7 +1357,7 @@ tcp_receive(struct tcp_pcb *pcb)
 
       /* Update the congestion control variables (cwnd and
          ssthresh). */
-      if (pcb->state >= ESTABLISHED && !tcp_rack_in_recovery(pcb)) {
+      if (pcb->state >= ESTABLISHED && !tcp_rack_in_recovery(pcb) && !tcp_cc_active(pcb)) {
         if (pcb->cwnd < pcb->ssthresh) {
           tcpwnd_size_t increase;
           /* limit to 1 SMSS segment during period following RTO */
@@ -1408,6 +1442,11 @@ tcp_receive(struct tcp_pcb *pcb)
     if (sack_ack) {
       tcp_rack_after_ack(pcb, duplicate_ack, &tcp_in.sacks);
       tcp_rack_timer_update(pcb);
+    }
+#endif
+#if LWIP_TCP_CC
+    if (sample != NULL) {
+      tcp_rate_ack_end(pcb, sample);
     }
 #endif
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_receive: pcb->rttest %" U32_F " rtseq %" U32_F " ackno %" U32_F "\n",

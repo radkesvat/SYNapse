@@ -18,6 +18,7 @@ extern "C" {
 
 struct tcp_pcb;
 struct tcp_seg;
+struct tcp_rate_sample;
 
 #if LWIP_TCP_SACK_IN
 
@@ -36,6 +37,10 @@ int tcp_sack_active(const struct tcp_pcb *pcb);
 /* The first hook reads the original unacked list. The second runs after
  * cumulative ACK processing. Call the pair only for an admitted ACK. */
 void tcp_rack_on_ack(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks);
+#if LWIP_TCP_CC
+void tcp_rack_on_ack_sample(struct tcp_pcb *pcb, u32_t ackno, const struct tcp_sack_blocks *sacks,
+                            struct tcp_rate_sample *sample);
+#endif
 void tcp_rack_after_ack(struct tcp_pcb *pcb, int duplicate_ack, const struct tcp_sack_blocks *sacks);
 void tcp_rack_on_rto(struct tcp_pcb *pcb);
 int tcp_rack_sendable(const struct tcp_pcb *pcb, const struct tcp_seg *seg, u32_t wnd);
@@ -86,6 +91,7 @@ int tcp_rack_on_timer(struct tcp_pcb *pcb);
 
 int tcp_rack_output_pending(const struct tcp_pcb *pcb);
 int tcp_rack_retry_pending(const struct tcp_pcb *pcb, const struct tcp_seg *seg);
+int tcp_rack_is_probe(const struct tcp_pcb *pcb, const struct tcp_seg *seg);
 
 #else /* LWIP_TCP_RACK */
 

@@ -104,6 +104,9 @@ main(void)
 #if LWIP_TCP_PACING
   test_pacing();
 #endif
+#if LWIP_TCP_CC
+  test_rate();
+#endif
 #elif defined(TEST_TCP_RECOVERY)
 #if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
   test_rack_timer();

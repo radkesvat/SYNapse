@@ -80,6 +80,8 @@ endfunction()
 add_cc_test(pacing        0 0 0)
 add_cc_test(pacing_manual 0 0 0 LWIP_TIMERS=0)
 add_cc_test(pacing_instance_manual 1 0 0 TEST_CLOCK_US=1 LWIP_TIMERS=0)
+target_sources(pacing_instance_manual PRIVATE rate.c)
+target_compile_definitions(pacing_instance_manual PRIVATE LWIP_TCP_CC=1)
 
 add_stack_test(single_netif  1 0 1)
 target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)

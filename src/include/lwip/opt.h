@@ -1402,11 +1402,24 @@ void lwip_instance_assert_current(void);
 #define LWIP_TCP_RACK 0
 #endif
 
+/** Enable per-connection congestion control selection and delivery sampling. */
+#if !defined LWIP_TCP_CC || defined __DOXYGEN__
+#define LWIP_TCP_CC 0
+#endif
+
 /** Pace TCP data at the controller's requested rate. Ports can provide
  * LWIP_HOOK_TCP_NOW_US() for a monotonic 64-bit microsecond clock.
  * The default uses sys_now() with millisecond precision. */
 #if !defined LWIP_TCP_PACING || defined __DOXYGEN__
-#define LWIP_TCP_PACING 0
+#define LWIP_TCP_PACING LWIP_TCP_CC
+#endif
+
+/* Use these sender IDs with TCP_DEFAULT_CC and tcp_set_congestion_control(). */
+#define TCP_CC_CLASSIC 0
+
+/** Default for new PCBs. A listening PCB passes its choice to each child. */
+#if !defined TCP_DEFAULT_CC || defined __DOXYGEN__
+#define TCP_DEFAULT_CC TCP_CC_CLASSIC
 #endif
 
 /**

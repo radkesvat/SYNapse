@@ -190,6 +190,9 @@ tcp_create_segment(const struct tcp_pcb *pcb, struct pbuf *p, u8_t hdrflags, u32
   }
   seg->flags = optflags;
   seg->next = NULL;
+#if LWIP_TCP_CC
+  memset(&seg->rate, 0, sizeof(seg->rate));
+#endif
 #if LWIP_TCP_SACK_IN
   seg->rack_flags = 0;
 #endif
@@ -434,6 +437,9 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
 #endif /* TCP_CHECKSUM_ON_COPY */
   err_t err;
   u16_t mss_local;
+#if LWIP_TCP_CC
+  u64_t write_us;
+#endif
 
   LWIP_ERROR("tcp_write: invalid pcb", pcb != NULL, return ERR_ARG);
 
@@ -458,6 +464,11 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
   if (err != ERR_OK) {
     return err;
   }
+#if LWIP_TCP_CC
+  /* Exclude allocation and copying time from any gap in application
+   * supply. Commit the observation only if the write succeeds. */
+  write_us = tcp_cc_active(pcb) && !pcb->unsent ? tcp_now_us() : 0;
+#endif
   queuelen = pcb->snd_queuelen;
 
 #if LWIP_TCP_TIMESTAMPS
@@ -804,6 +815,11 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
    * is harmless
    */
   if (last_unsent == NULL) {
+#if LWIP_TCP_CC
+    if (queue && tcp_cc_active(pcb)) {
+      tcp_rate_check_app_limited(pcb, write_us);
+    }
+#endif
     pcb->unsent = queue;
   } else {
     last_unsent->next = queue;
@@ -967,6 +983,11 @@ tcp_split_unsent_seg(struct tcp_pcb *pcb, u16_t split)
   if ((useg->rack_flags & TCP_SEG_SENT) && TCP_SEQ_LT(lwip_ntohl(seg->tcphdr->seqno), pcb->snd_nxt)) {
     seg->rack_xmit_ms = useg->rack_xmit_ms;
     seg->rack_flags = useg->rack_flags & (TCP_SEG_SENT | TCP_SEG_RETRANS);
+  }
+#endif
+#if LWIP_TCP_CC
+  if (TCP_SEQ_LT(lwip_ntohl(seg->tcphdr->seqno), pcb->snd_nxt)) {
+    tcp_rate_split(useg, seg, split);
   }
 #endif
   /* Remove this segment from the queue since trimming it may free pbufs */
@@ -1272,6 +1293,13 @@ tcp_build_wnd_scale_option(u32_t *opts)
 }
 #endif
 
+#if LWIP_TCP_CC
+#define TCP_SENDABLE(pcb, seg, wnd)                                                                          \
+  (tcp_cc_active(pcb) ? tcp_cc_sendable((pcb), (seg)) : TCP_RACK_SENDABLE((pcb), (seg), (wnd)))
+#else
+#define TCP_SENDABLE TCP_RACK_SENDABLE
+#endif
+
 #if LWIP_TCP_RACK
 /* Leave retries on unacked so SACK input and RTO can find them even if a
  * driver retains the pbuf, output fails or no recovery credit remains. */
@@ -1284,7 +1312,7 @@ tcp_output_retries(struct tcp_pcb *pcb, struct netif *netif, u32_t wnd)
     if (!tcp_rack_retry_pending(pcb, retry)) {
       continue;
     }
-    if (tcp_output_segment_busy(retry) || !tcp_rack_sendable(pcb, retry, wnd) ||
+    if (tcp_output_segment_busy(retry) || !TCP_SENDABLE(pcb, retry, wnd) ||
         !tcp_pacing_allow(pcb, retry->len)) {
       break;
     }
@@ -1417,7 +1445,7 @@ tcp_output(struct tcp_pcb *pcb)
   }
 
   /* Handle the current segment not fitting within the window */
-  if (!TCP_RACK_SENDABLE(pcb, seg, wnd)) {
+  if (!TCP_SENDABLE(pcb, seg, wnd)) {
     /* We need to start the persistent timer when the next unsent segment does not fit
      * within the remaining (could be 0) send window and RTO timer is not running (we
      * have no in-flight data). If window is still too small after persist timer fires,
@@ -1439,7 +1467,7 @@ tcp_output(struct tcp_pcb *pcb)
   pcb->persist_backoff = 0;
 
   /* data available and window allows it to be sent? */
-  while (seg != NULL && TCP_RACK_SENDABLE(pcb, seg, wnd)) {
+  while (seg != NULL && TCP_SENDABLE(pcb, seg, wnd)) {
     LWIP_ASSERT("RST not expected here!",
                 (TCPH_FLAGS(seg->tcphdr) & TCP_RST) == 0);
     /* Stop sending if the nagle algorithm would prevent it
@@ -1624,6 +1652,9 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
   err_t err;
   u16_t len;
   u32_t *opts;
+#if LWIP_TCP_CC
+  u64_t sent_us;
+#endif
 #if LWIP_TCP_RACK
   u32_t send_time;
 #endif
@@ -1791,6 +1822,9 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
   tcp_capture_advertisement(pcb, seg->tcphdr, &advertised);
 #endif
   NETIF_SET_HINTS(netif, &(pcb->netif_hints));
+#if LWIP_TCP_CC
+  sent_us = (tcp_cc_active(pcb) || (TCPH_FLAGS(seg->tcphdr) & TCP_SYN)) ? tcp_now_us() : 0;
+#endif
   err = ip_output_if(seg->p, &pcb->local_ip, &pcb->remote_ip, pcb->ttl,
                      pcb->tos, IP_PROTO_TCP, netif);
   NETIF_RESET_HINTS(netif);
@@ -1799,6 +1833,10 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 #endif
 #if LWIP_TCP_PACING || LWIP_TCP_RACK
   if (err == ERR_OK) {
+#if LWIP_TCP_CC
+    /* Sample the original transmission before RACK retires a probe. */
+    tcp_rate_sent(pcb, seg, sent_us);
+#endif
     tcp_pacing_sent(pcb, seg->len);
 #if LWIP_TCP_RACK
     tcp_rack_on_transmit(pcb, seg, send_time);
@@ -1855,6 +1893,11 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
     return ERR_VAL;
   }
+#if LWIP_TCP_CC
+  if (tcp_cc_active(pcb)) {
+    tcp_cc_rto(pcb);
+  }
+#endif
 #if LWIP_TCP_SACK_IN
   /* A failed busy check must leave the live scoreboard and probe intact. */
   tcp_rack_timer_cancel(pcb);
@@ -2021,6 +2064,9 @@ tcp_rexmit_fast(struct tcp_pcb *pcb)
   LWIP_ASSERT("tcp_rexmit_fast: invalid pcb", pcb != NULL);
 
   if (pcb->unacked != NULL && !(pcb->flags & TF_INFR)) {
+#if LWIP_TCP_CC
+    struct tcp_seg *lost = pcb->unacked;
+#endif
     /* This is fast retransmit. Retransmit the first unacked segment. */
     LWIP_DEBUGF(TCP_FR_DEBUG,
                 ("tcp_receive: dupacks %"U16_F" (%"U32_F
@@ -2028,6 +2074,14 @@ tcp_rexmit_fast(struct tcp_pcb *pcb)
                  (u16_t)pcb->dupacks, pcb->lastack,
                  lwip_ntohl(pcb->unacked->tcphdr->seqno)));
     if (tcp_rexmit(pcb) == ERR_OK) {
+#if LWIP_TCP_CC
+      if (tcp_cc_active(pcb)) {
+        tcp_cc_recovery_start(pcb, lost);
+        tcp_set_flags(pcb, TF_INFR);
+        pcb->rtime = 0;
+        return;
+      }
+#endif
       /* Set ssthresh to half of the minimum of the current
        * cwnd and the advertised window */
       pcb->ssthresh = LWIP_MIN(pcb->cwnd, pcb->snd_wnd) / 2;
@@ -2488,12 +2542,17 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
 
   /* The byte may be acknowledged without the window being opened. */
   snd_nxt = lwip_ntohl(seg->tcphdr->seqno) + 1;
-  if (TCP_SEQ_LT(pcb->snd_nxt, snd_nxt)) {
-    pcb->snd_nxt = snd_nxt;
-  }
   tcp_output_fill_options(pcb, p, 0, 0);
 
   err = tcp_output_control_segment(pcb, p, &pcb->local_ip, &pcb->remote_ip);
+  if (err == ERR_OK && TCP_SEQ_LT(pcb->snd_nxt, snd_nxt)) {
+    pcb->snd_nxt = snd_nxt;
+#if LWIP_TCP_CC
+    if (!is_fin) {
+      tcp_rate_persist(pcb, seg);
+    }
+#endif
+  }
 
   LWIP_DEBUGF(TCP_DEBUG, ("tcp_zero_window_probe: seqno %"U32_F
                           " ackno %"U32_F" err %d.\n",
