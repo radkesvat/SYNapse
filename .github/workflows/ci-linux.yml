@@ -32,7 +32,15 @@ jobs:
         UBSAN_OPTIONS: halt_on_error=1
       run: make -C contrib/ports/unix/check check
 
-    - name: Test stack instances, ACK batching and TCP loss recovery
+    - name: Test sockets and TCP with optional BBR senders
+      env:
+        UBSAN_OPTIONS: halt_on_error=1
+      run: |
+        make -C contrib/ports/unix/check clean
+        make -C contrib/ports/unix/check -j 4 check \
+          TESTFLAGS="-DLWIP_TCP_BBR=1 -DLWIP_TCP_BBR3=1 -DLWIP_TCP_SACK_IN=1 -DLWIP_TCP_RACK=1"
+
+    - name: Test stack instances, ACK batching, TCP recovery and congestion control
       run: |
         cmake -S test/instances -B "${RUNNER_TEMP}/instances" -G Ninja
         cmake --build "${RUNNER_TEMP}/instances"

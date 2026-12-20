@@ -36,6 +36,7 @@ LWIPDIR=../../../../src
 
 # The include path to sys_arch.h and lwipopts.h must be first, so this must be before Common.mk
 CFLAGS=-DLWIP_NOASSERT_ON_ERROR -I/usr/include/check -I$(LWIPDIR)/../test/unit
+CFLAGS+=$(TESTFLAGS)
 
 # Ignore 'too many arguments for format' warnings which happen with GCCs
 # from check 0.15.2 on fail_if/fail_unless macros with text.
