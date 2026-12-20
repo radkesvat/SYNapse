@@ -12,12 +12,25 @@
 #define MEMP_NUM_UDP_PCB 24
 
 #define TCP_MSS 1460
+#ifdef TEST_TCP_RECOVERY
+/* Keep a twelve-segment flight plus new data pending during recovery. */
+#define TCP_SND_BUF (16 * TCP_MSS)
+#else
 #define TCP_SND_BUF (4 * TCP_MSS)
-#define TCP_WND 262144
+#endif
+#ifndef LWIP_WND_SCALE
 #define LWIP_WND_SCALE 1
+#endif
+#if LWIP_WND_SCALE
+#define TCP_WND 262144
 #define TCP_RCV_SCALE 7
-#define TCP_QUEUE_OOSEQ 1
+#else
+#define TCP_WND 65535
+#endif
+#ifndef LWIP_TCP_SACK_OUT
 #define LWIP_TCP_SACK_OUT 1
+#endif
+#define TCP_QUEUE_OOSEQ LWIP_TCP_SACK_OUT
 #define MEMP_NUM_TCP_SEG 64
 #define PBUF_POOL_SIZE 192
 #define MEM_ALIGNMENT 8

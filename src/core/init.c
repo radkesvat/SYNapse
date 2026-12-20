@@ -114,6 +114,9 @@ PACK_STRUCT_END
 #if LWIP_TCP_ACK_BATCH && !LWIP_TCP
 #error "LWIP_TCP_ACK_BATCH requires LWIP_TCP"
 #endif
+#if LWIP_TCP_SACK_IN && !LWIP_TCP
+#error "LWIP_TCP_SACK_IN requires LWIP_TCP"
+#endif
 #ifndef BYTE_ORDER
 #error "BYTE_ORDER is not defined, you have to define it in your cc.h"
 #endif

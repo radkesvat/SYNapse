@@ -272,8 +272,8 @@ struct tcp_pcb {
 #define TF_TIMESTAMP   0x0400U   /* Timestamp option enabled */
 #endif
 #define TF_RTO         0x0800U /* RTO timer has fired, in-flight data moved to unsent and being retransmitted */
-#if LWIP_TCP_SACK_OUT
-#define TF_SACK        0x1000U /* Selective ACKs enabled */
+#if LWIP_TCP_SACK_OUT || LWIP_TCP_SACK_IN
+#define TF_SACK 0x1000U /* Peer negotiated SACK permission */
 #endif
 
   /* the rest of the fields are in host byte order
@@ -321,6 +321,12 @@ struct tcp_pcb {
   /* fast retransmit/recovery */
   u8_t dupacks;
   u32_t lastack; /* Highest acknowledged seqno. */
+
+#if LWIP_TCP_SACK_IN
+  /* Fully SACKed segments remain on unacked until cumulatively acknowledged. */
+  u32_t rack_sacked_bytes;
+  u16_t rack_sacked_out;
+#endif
 
   /* congestion avoidance/control variables */
   tcpwnd_size_t cwnd;

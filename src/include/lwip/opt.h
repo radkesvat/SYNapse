@@ -1382,6 +1382,16 @@ void lwip_instance_assert_current(void);
 #endif
 
 /**
+ * LWIP_TCP_SACK_IN==1: Process incoming selective acknowledgements.
+ * The sender tracks fully delivered segments until the cumulative ACK
+ * releases them. This is independent of LWIP_TCP_SACK_OUT and TCP_QUEUE_OOSEQ.
+ * Connections without SACK permission keep the classic loss recovery path.
+ */
+#if !defined LWIP_TCP_SACK_IN || defined __DOXYGEN__
+#define LWIP_TCP_SACK_IN 0
+#endif
+
+/**
  * LWIP_TCP_MAX_SACK_NUM: The maximum number of SACK values to include in TCP segments.
  * Must be at least 1, but is only used if LWIP_TCP_SACK_OUT is enabled.
  * NOTE: Even though we never send more than 3 or 4 SACK ranges in a single segment

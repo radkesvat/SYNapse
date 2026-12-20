@@ -14,6 +14,7 @@
   } while (0)
 
 void test_ack(void);
+void test_sender(void);
 void test_optional(void);
 void test_ppp(void);
 void test_allocator(void);

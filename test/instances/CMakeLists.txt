@@ -47,6 +47,12 @@ add_stack_test(private_ack   1 0 1)
 add_stack_test(shared        1 1 0)
 add_stack_test(shared_ack    1 1 1)
 
+# Sender SACK works independently of receiver SACK reporting.
+add_raw_test(sack_in main.c 0 0 0)
+target_sources(sack_in PRIVATE rack.c)
+target_compile_definitions(sack_in PRIVATE
+    TEST_TCP_RECOVERY=1 LWIP_TCP_SACK_IN=1 LWIP_TCP_SACK_OUT=0)
+
 add_stack_test(single_netif  1 0 1)
 target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)
 

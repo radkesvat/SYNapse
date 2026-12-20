@@ -66,6 +66,7 @@
 #if LWIP_TCP /* don't build if not configured for use in lwipopts.h */
 
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcp_rack.h"
 #include "lwip/def.h"
 #include "lwip/mem.h"
 #include "lwip/memp.h"
@@ -187,6 +188,9 @@ tcp_create_segment(const struct tcp_pcb *pcb, struct pbuf *p, u8_t hdrflags, u32
   }
   seg->flags = optflags;
   seg->next = NULL;
+#if LWIP_TCP_SACK_IN
+  seg->rack_flags = 0;
+#endif
   seg->p = p;
   LWIP_ASSERT("p->tot_len >= optlen", p->tot_len >= optlen);
   seg->len = p->tot_len - optlen;
@@ -1086,13 +1090,13 @@ tcp_enqueue_flags(struct tcp_pcb *pcb, u8_t flags)
       optflags |= TF_SEG_OPTS_WND_SCALE;
     }
 #endif /* LWIP_WND_SCALE */
-#if LWIP_TCP_SACK_OUT
+#if LWIP_TCP_SACK_OUT || LWIP_TCP_SACK_IN
     if ((pcb->state != SYN_RCVD) || (pcb->flags & TF_SACK)) {
       /* In a <SYN,ACK> (sent in state SYN_RCVD), the SACK_PERM option may only
          be sent if we received a SACK_PERM option from the remote host. */
       optflags |= TF_SEG_OPTS_SACK_PERM;
     }
-#endif /* LWIP_TCP_SACK_OUT */
+#endif /* LWIP_TCP_SACK_OUT || LWIP_TCP_SACK_IN */
   }
 #if LWIP_TCP_TIMESTAMPS
   if ((pcb->flags & TF_TIMESTAMP) || ((flags & TCP_SYN) && (pcb->state != SYN_RCVD))) {
@@ -1334,7 +1338,7 @@ tcp_output(struct tcp_pcb *pcb)
   }
 
   /* Handle the current segment not fitting within the window */
-  if (lwip_ntohl(seg->tcphdr->seqno) - pcb->lastack + seg->len > wnd) {
+  if (!TCP_RACK_SENDABLE(pcb, seg, wnd)) {
     /* We need to start the persistent timer when the next unsent segment does not fit
      * within the remaining (could be 0) send window and RTO timer is not running (we
      * have no in-flight data). If window is still too small after persist timer fires,
@@ -1361,8 +1365,7 @@ tcp_output(struct tcp_pcb *pcb)
     for (; useg->next != NULL; useg = useg->next);
   }
   /* data available and window allows it to be sent? */
-  while (seg != NULL &&
-         lwip_ntohl(seg->tcphdr->seqno) - pcb->lastack + seg->len <= wnd) {
+  while (seg != NULL && TCP_RACK_SENDABLE(pcb, seg, wnd)) {
     LWIP_ASSERT("RST not expected here!",
                 (TCPH_FLAGS(seg->tcphdr) & TCP_RST) == 0);
     /* Stop sending if the nagle algorithm would prevent it
@@ -1601,7 +1604,7 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
     opts += 1;
   }
 #endif
-#if LWIP_TCP_SACK_OUT
+#if LWIP_TCP_SACK_OUT || LWIP_TCP_SACK_IN
   if (seg->flags & TF_SEG_OPTS_SACK_PERM) {
     /* Pad with two NOP options to make everything nicely aligned
      * NOTE: When we send both timestamp and SACK_PERM options,
@@ -1742,6 +1745,10 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit_rto: segment busy\n"));
     return ERR_VAL;
   }
+#if LWIP_TCP_SACK_IN
+  /* A failed busy check must leave the live scoreboard intact. */
+  tcp_rack_on_rto(pcb);
+#endif
   /* If fast retransmit requeues the oldest segment and output fails, it stays
      on unsent. Prepending unacked could put a later segment at the head,
      outside the one-MSS congestion window used after a timeout. */

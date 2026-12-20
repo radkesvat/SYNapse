@@ -69,20 +69,30 @@ main(void)
   CHECK(storage != NULL);
   instance = lwip_instance_create(storage, lwip_instance_size(), NULL);
   CHECK(instance != NULL && lwip_instance_enter(instance) == ERR_OK);
+#else
+  lwip_init();
+#endif
+#ifdef TEST_TCP_RECOVERY
+  test_sender();
+#else
   test_ack();
-#if !LWIP_INSTANCE_SHARED_MEMORY
+#if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
   test_allocator();
 #endif
 #if LWIP_INSTANCE_EXTRA_NETIFS
   test_optional();
 #endif
+#endif
+#if LWIP_MULTI_INSTANCE
   lwip_instance_leave(instance);
   CHECK(lwip_instance_destroy(instance) == ERR_OK);
   free(storage);
+#ifndef TEST_TCP_RECOVERY
   test_instance();
   test_parallel();
 #if PPP_SUPPORT
   test_ppp();
+#endif
 #endif
 #if LWIP_INSTANCE_SHARED_MEMORY
   CHECK(lwip_stats.mem.used == 0);
@@ -92,9 +102,6 @@ main(void)
   CHECK(lwip_instance_shared_shutdown() == ERR_OK);
   CHECK(pthread_mutex_destroy(&pool_lock) == 0);
 #endif
-#else
-  lwip_init();
-  test_ack();
 #endif
   return 0;
 }

@@ -47,6 +47,7 @@
 #if LWIP_TCP /* don't build if not configured for use in lwipopts.h */
 
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcp_rack.h"
 #include "lwip/def.h"
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
@@ -84,6 +85,11 @@ struct tcp_input_state {
   u8_t flags;
   u8_t recv_flags;
   struct pbuf *recv_data;
+#if LWIP_TCP_SACK_IN
+  /* The option belongs to this input segment. Only the resulting delivery
+   * marks need to persist on the send queue after processing the ACK. */
+  struct tcp_sack_blocks sacks;
+#endif
 };
 
 #if LWIP_MULTI_INSTANCE
@@ -97,7 +103,7 @@ struct tcp_pcb *tcp_input_pcb;
 /* Forward declarations. */
 static err_t tcp_process(struct tcp_pcb *pcb);
 static void tcp_receive(struct tcp_pcb *pcb);
-static void tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss);
+static void tcp_parseopt(struct tcp_pcb *pcb);
 
 static void tcp_listen_input(struct tcp_pcb_listen *pcb);
 static void tcp_timewait_input(struct tcp_pcb *pcb);
@@ -712,7 +718,7 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
     TCP_REG_ACTIVE(npcb);
 
     /* Parse any options in the SYN. */
-    tcp_parseopt(npcb, &npcb->mss);
+    tcp_parseopt(npcb);
     npcb->snd_wnd = tcp_in.tcphdr->wnd;
     npcb->snd_wnd_max = npcb->snd_wnd;
 
@@ -802,7 +808,6 @@ static err_t
 tcp_process(struct tcp_pcb *pcb)
 {
   struct tcp_seg *rseg;
-  u16_t peer_mss;
   u8_t acceptable = 0;
   err_t err;
 
@@ -861,16 +866,11 @@ tcp_process(struct tcp_pcb *pcb)
   pcb->keep_cnt_sent = 0;
   pcb->persist_probe = 0;
 
-  /* Adopt the peer's MSS only when completing an active open. A duplicate
-     SYN must preserve the effective MSS chosen for a passive open. */
-  peer_mss = pcb->mss;
-  tcp_parseopt(pcb, &peer_mss);
-
-  if (tcp_in.flags & TCP_SYN) {
-    /* accept SYN only in 2 states: */
-    if ((pcb->state != SYN_SENT) && (pcb->state != SYN_RCVD)) {
-      return ERR_OK;
-    }
+  /* The listener already processed the original SYN. A duplicate must
+   * preserve the MSS, scaling, timestamps and SACK permission of that open.
+   * An active open processes options only on the accepted SYN-ACK below. */
+  if (!(tcp_in.flags & TCP_SYN) && pcb->state != SYN_SENT) {
+    tcp_parseopt(pcb);
   }
 
   /* Do different things depending on the TCP state. */
@@ -882,6 +882,7 @@ tcp_process(struct tcp_pcb *pcb)
                    pcb->unacked ? lwip_ntohl(pcb->unacked->tcphdr->seqno) : 0));
       /* received SYN ACK with expected sequence number? */
       if ((tcp_in.flags & TCP_ACK) && (tcp_in.flags & TCP_SYN) && (tcp_in.ackno == pcb->lastack + 1)) {
+        tcp_parseopt(pcb);
         pcb->rcv_nxt = tcp_in.seqno + 1;
         pcb->rcv_ann_right_edge = pcb->rcv_nxt;
         pcb->lastack = tcp_in.ackno;
@@ -891,9 +892,7 @@ tcp_process(struct tcp_pcb *pcb)
         pcb->state = ESTABLISHED;
 
 #if TCP_CALCULATE_EFF_SEND_MSS
-        pcb->mss = tcp_eff_send_mss_pcb(pcb, peer_mss);
-#else
-        pcb->mss = peer_mss;
+        pcb->mss = tcp_eff_send_mss_pcb(pcb, pcb->mss);
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
 
         pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
@@ -1206,6 +1205,12 @@ tcp_receive(struct tcp_pcb *pcb)
   LWIP_ASSERT("tcp_receive: wrong state", pcb->state >= ESTABLISHED);
 
   if (tcp_in.flags & TCP_ACK) {
+#if LWIP_TCP_SACK_IN
+    /* Validate before the cumulative ACK moves lastack or frees segments.
+     * An ACK at lastack can still report new selectively delivered bytes. */
+    const int sack_ack = tcp_sack_active(pcb) && TCP_SEQ_BETWEEN(tcp_in.ackno, pcb->lastack, pcb->snd_nxt);
+    int duplicate_ack = 0;
+#endif
     right_wnd_edge = pcb->snd_wnd + pcb->snd_wl2;
 
     /* Update window. */
@@ -1230,6 +1235,12 @@ tcp_receive(struct tcp_pcb *pcb)
       }
 #endif /* TCP_WND_DEBUG */
     }
+
+#if LWIP_TCP_SACK_IN
+    if (sack_ack) {
+      tcp_rack_on_ack(pcb, tcp_in.ackno, &tcp_in.sacks);
+    }
+#endif
 
     /* (From Stevens TCP/IP Illustrated Vol II, p970.) Its only a
      * duplicate ack if:
@@ -1385,6 +1396,11 @@ tcp_receive(struct tcp_pcb *pcb)
       tcp_send_empty_ack(pcb);
     }
 
+#if LWIP_TCP_SACK_IN
+    if (sack_ack) {
+      tcp_rack_after_ack(pcb, duplicate_ack, &tcp_in.sacks);
+    }
+#endif
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_receive: pcb->rttest %" U32_F " rtseq %" U32_F " ackno %" U32_F "\n",
                                 pcb->rttest, pcb->rtseq, tcp_in.ackno));
 
@@ -1985,16 +2001,28 @@ tcp_get_next_optbyte(void)
   }
 }
 
+#if LWIP_TCP_TIMESTAMPS || LWIP_TCP_SACK_IN
+/* Option words can be unaligned or straddle the two input pbufs. */
+static u32_t
+tcp_get_next_optword(void)
+{
+  u32_t value = (u32_t)tcp_get_next_optbyte() << 24;
+  value |= (u32_t)tcp_get_next_optbyte() << 16;
+  value |= (u32_t)tcp_get_next_optbyte() << 8;
+  value |= tcp_get_next_optbyte();
+  return value;
+}
+#endif
+
 /**
  * Parses the options contained in the incoming segment.
  *
  * Called from tcp_listen_input() and tcp_process().
  *
  * @param pcb the tcp_pcb for which a segment arrived
- * @param peer_mss receives the peer's MSS if the SYN includes an offer
  */
 static void
-tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
+tcp_parseopt(struct tcp_pcb *pcb)
 {
   u8_t data;
   u16_t mss;
@@ -2003,7 +2031,9 @@ tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
 #endif
 
   LWIP_ASSERT("tcp_parseopt: invalid pcb", pcb != NULL);
-  LWIP_UNUSED_ARG(pcb); /* Only negotiated options require the PCB. */
+#if LWIP_TCP_SACK_IN
+  tcp_in.sacks.count = 0;
+#endif
 
   /* Parse the TCP MSS option, if present. */
   if (tcp_in.tcphdr_optlen != 0) {
@@ -2034,7 +2064,7 @@ tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
              already queued for sending, which tcp_write() does not resegment. */
           if (tcp_in.flags & TCP_SYN) {
             /* Limit the mss to the configured TCP_MSS and prevent division by zero */
-            *peer_mss = ((mss > TCP_MSS) || (mss == 0)) ? TCP_MSS : mss;
+            pcb->mss = ((mss > TCP_MSS) || (mss == 0)) ? TCP_MSS : mss;
           }
           break;
 #if LWIP_WND_SCALE
@@ -2074,10 +2104,7 @@ tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
             return;
           }
           /* TCP timestamp option with valid length */
-          tsval = ((u32_t)tcp_get_next_optbyte() << 24);
-          tsval |= ((u32_t)tcp_get_next_optbyte() << 16);
-          tsval |= ((u32_t)tcp_get_next_optbyte() << 8);
-          tsval |= tcp_get_next_optbyte();
+          tsval = tcp_get_next_optword();
           if (tcp_in.flags & TCP_SYN) {
             pcb->ts_recent = tsval;
             /* Enable sending timestamps in every segment now that we know
@@ -2090,7 +2117,7 @@ tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
           tcp_in.tcp_optidx += LWIP_TCP_OPT_LEN_TS - 6;
           break;
 #endif /* LWIP_TCP_TIMESTAMPS */
-#if LWIP_TCP_SACK_OUT
+#if LWIP_TCP_SACK_OUT || LWIP_TCP_SACK_IN
         case LWIP_TCP_OPT_SACK_PERM:
           LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_parseopt: SACK_PERM\n"));
           if (tcp_get_next_optbyte() != LWIP_TCP_OPT_LEN_SACK_PERM ||
@@ -2099,13 +2126,34 @@ tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
             LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_parseopt: bad length\n"));
             return;
           }
-          /* TCP SACK_PERM option with valid length */
           if (tcp_in.flags & TCP_SYN) {
-            /* We only set it if we receive it in a SYN (or SYN+ACK) packet */
             tcp_set_flags(pcb, TF_SACK);
           }
           break;
-#endif /* LWIP_TCP_SACK_OUT */
+#endif
+#if LWIP_TCP_SACK_IN
+        case LWIP_TCP_OPT_SACK:
+          data = tcp_get_next_optbyte();
+          if ((data < 10) || ((data - 2) % 8 != 0) || (tcp_in.tcp_optidx - 2 + data > tcp_in.tcphdr_optlen)) {
+            LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_parseopt: bad SACK length\n"));
+            return;
+          }
+          if ((tcp_in.flags & (TCP_ACK | TCP_SYN)) == TCP_ACK && (pcb->flags & TF_SACK)) {
+            /* A 40-byte TCP options area fits at most four complete ranges,
+             * even if a peer split them across multiple SACK options. */
+            while (data > 2) {
+              const u8_t edge = (u8_t)(2 * tcp_in.sacks.count);
+              LWIP_ASSERT("SACK block fits", edge + 1U < LWIP_ARRAYSIZE(tcp_in.sacks.edges));
+              tcp_in.sacks.edges[edge] = tcp_get_next_optword();
+              tcp_in.sacks.edges[edge + 1] = tcp_get_next_optword();
+              ++tcp_in.sacks.count;
+              data = (u8_t)(data - 8);
+            }
+          } else {
+            tcp_in.tcp_optidx += data - 2;
+          }
+          break;
+#endif
         default:
           LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_parseopt: other\n"));
           data = tcp_get_next_optbyte();

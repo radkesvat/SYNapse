@@ -1,15 +1,8 @@
 /* Exercise real TCP input and output on a bound /32 interface. No host
    network, wall-clock timer or application-specific hooks are involved. */
-#include "test.h"
-#include "lwip/inet_chksum.h"
-#include "lwip/ip.h"
+#include "tcp_packet.h"
 #include "lwip/memp.h"
 #include "lwip/priv/tcp_priv.h"
-#if LWIP_MULTI_INSTANCE
-#include "lwip/instance.h"
-#endif
-
-#include <string.h>
 
 enum { link_mtu = 1420, link_mss = link_mtu - IP_HLEN - TCP_HLEN, local_port = 3210 };
 
@@ -98,38 +91,10 @@ inject(struct endpoint *e, u32_t seq, u32_t ack, u8_t flags, u16_t bytes)
 {
   /* MSS 1460, window scaling, SACK permitted, end of options. */
   static const u8_t options[] = { 2, 4, 5, 180, 3, 3, 7, 1, 4, 2, 0, 0 };
-  u16_t header = TCP_HLEN + ((flags & TCP_SYN) ? sizeof(options) : 0);
-  struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)(IP_HLEN + header + bytes), PBUF_RAM);
-  struct ip_hdr *ip;
-  struct tcp_hdr *tcp;
-  CHECK((p != NULL) && (p->len == p->tot_len));
-  memset(p->payload, 0, p->len);
-  ip = (struct ip_hdr *)p->payload;
-  IPH_VHL_SET(ip, 4, IP_HLEN / 4);
-  IPH_LEN_SET(ip, lwip_htons(p->len));
-  IPH_TTL_SET(ip, 64);
-  IPH_PROTO_SET(ip, IP_PROTO_TCP);
-  ip4_addr_copy(ip->src, *ip_2_ip4(&e->peer));
-  ip4_addr_copy(ip->dest, *netif_ip4_addr(&e->netif));
-  IPH_CHKSUM_SET(ip, inet_chksum(ip, IP_HLEN));
-  CHECK(pbuf_remove_header(p, IP_HLEN) == 0);
-  tcp = (struct tcp_hdr *)p->payload;
-  tcp->src = PP_HTONS(80);
-  tcp->dest = PP_HTONS(local_port);
-  tcp->seqno = lwip_htonl(seq);
-  tcp->ackno = lwip_htonl(ack);
-  tcp->wnd = PP_HTONS(65535);
-  TCPH_HDRLEN_FLAGS_SET(tcp, header / 4, flags);
-  if (flags & TCP_SYN) {
-    memcpy(tcp + 1, options, sizeof(options));
-  }
-  tcp->chksum = inet_chksum_pseudo(p, IP_PROTO_TCP, p->len, ip_2_ip4(&e->peer), netif_ip4_addr(&e->netif));
-  CHECK(pbuf_add_header(p, IP_HLEN) == 0);
-#if LWIP_MULTI_INSTANCE
-  CHECK(lwip_instance_input(lwip_instance_current(), p, &e->netif) == ERR_OK);
-#else
-  CHECK(e->netif.input(p, &e->netif) == ERR_OK);
-#endif
+  u8_t option_bytes = (flags & TCP_SYN) ? sizeof(options) : 0;
+  struct pbuf *p = test_tcp_packet(&e->netif, ip_2_ip4(&e->peer), local_port, seq, ack, 65535, flags, options,
+                                   option_bytes, bytes);
+  test_tcp_input(&e->netif, p);
 }
 
 static void

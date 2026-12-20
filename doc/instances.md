@@ -1,4 +1,4 @@
-# Running independent stacks and batching TCP ACKs
+# Independent stacks, ACK batching and TCP SACK
 
 A **stack instance** owns a raw lwIP stack. A **worker** is the execution context that creates and drives it. A worker can alternate among instances, and separate workers can run their own instances concurrently. SYNapse creates no worker threads or event loops.
 
@@ -18,7 +18,7 @@ For private stacks driven by a main loop, start with these settings in `lwipopts
 
 Use `SYS_LIGHTWEIGHT_PROT=0` only if each stack, its buffers and its allocator are accessed solely by its owner. Keep the port's usual protection if it also handles shared resources. Set `MEM_ALIGNMENT` for the CPU, including pointer alignment. Multi-instance builds use pointer size as the default on compilers that report it.
 
-Build the library and every caller with the same options. The [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) source lists include `src/core/instance.c`. Add it if you maintain your own list. Include [lwip/instance.h](../src/include/lwip/instance.h) in the driver.
+Build the library and every caller with the same options. The [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) source lists include `src/core/instance.c` and `src/core/tcp_rack.c`. Include both if you maintain your own list. Include [lwip/instance.h](../src/include/lwip/instance.h) in the driver.
 
 The threaded Netconn and socket APIs continue to use a single stack. Multiple instances require raw callbacks, owner-driven loopback, and the built-in timer implementation or `LWIP_TIMERS=0`. Keep `LWIP_NETIF_API`, `LWIP_TIMERS_CUSTOM` and `LWIP_NETIF_LOOPBACK_MULTITHREADING` disabled.
 
@@ -67,6 +67,21 @@ Each eligible established connection queues at most one ACK. Output uses the cur
 `tcp_recved32(pcb, bytes)` returns a full delivery's receive credit in one window-update decision, including deliveries above 65,535 bytes with scaling. The original `tcp_recved()` accepts 16 bits. Neither function starts a batch. A significant update bypasses batching when the last successful wire advertisement is unknown or closed. The stack accounts for the transmitted 16-bit field and negotiated scaling. A failed output leaves ACK intent for the normal fast timer. Successful batch completion reports that the attempts ran, without implying peer delivery.
 
 Ports implementing additional TCP recovery can veto batching with `LWIP_HOOK_TCP_ACK_BATCH_BLOCKED(pcb)`. A port may set `LWIP_HOOK_TCP_WND_UPDATE_THRESHOLD(pcb)` to tune standalone credit updates when the peer has ample advertised space. See the [packet-level tests](../test/instances/ack.c).
+
+## TCP selective acknowledgements
+
+The same options work in single-stack builds, with or without a TCP/IP thread, and in owner-driven instances. Enable the parts your application needs in `lwipopts.h`.
+
+| Option | Behavior and cost |
+| --- | --- |
+| `LWIP_TCP_SACK_OUT` | Report received ranges that remain in the out-of-order queue. Requires `TCP_QUEUE_OOSEQ`. Each connection stores up to `LWIP_TCP_MAX_SACK_NUM` ranges. |
+| `LWIP_TCP_SACK_IN` | Use incoming selective acknowledgements to track fully delivered segments. Adds per-connection counters and a flag byte per segment. The parser shares space for four ranges across the stack. |
+
+Each option defaults to zero. The two SACK directions can be enabled independently. Either one advertises SACK permission on an active open. A passive open returns permission only when the peer offered it. A peer without SACK keeps classic duplicate-ACK recovery. With sender SACK alone the stack can discount selectively delivered data when admitting new sends outside classic recovery.
+
+### Reading delivery reports
+
+The sender accepts a cumulative ACK between the oldest outstanding byte and the send edge, inclusive. A repeated ACK can report new ranges. A SACK marks entire retained send segments. The sender keeps their storage until a cumulative ACK covers them because the receiver may discard out-of-order data. If a cumulative ACK stops at a segment previously reported delivered, the sender discards the stale marks. Ordinary retransmission timeout recovery also clears the scoreboard.
 
 ## Memory and shutdown
 
