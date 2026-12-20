@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#if LWIP_TCP && LWIP_TCP_PACING
+#if (LWIP_TCP && LWIP_TCP_PACING) || defined(__DOXYGEN__)
 
 struct tcp_pcb;
 

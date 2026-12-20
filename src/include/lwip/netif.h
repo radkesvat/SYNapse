@@ -695,7 +695,7 @@ typedef union
  */
 typedef void (*netif_ext_callback_fn)(struct netif* netif, netif_nsc_reason_t reason, const netif_ext_callback_args_t* args);
 
-#if LWIP_NETIF_EXT_STATUS_CALLBACK
+#if LWIP_NETIF_EXT_STATUS_CALLBACK || defined(__DOXYGEN__)
 struct netif_ext_callback;
 typedef struct netif_ext_callback
 {
