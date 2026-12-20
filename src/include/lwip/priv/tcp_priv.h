@@ -478,6 +478,7 @@ void  tcp_trigger_input_pcb_close(void);
 #if TCP_CALCULATE_EFF_SEND_MSS
 u16_t tcp_eff_send_mss_netif(u16_t sendmss, struct netif *outif,
                              const ip_addr_t *dest);
+u16_t tcp_eff_send_mss_pcb(const struct tcp_pcb *pcb, u16_t peer_mss);
 #define tcp_eff_send_mss(sendmss, src, dest) \
     tcp_eff_send_mss_netif(sendmss, ip_route(src, dest), dest)
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */

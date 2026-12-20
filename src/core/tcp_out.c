@@ -143,6 +143,17 @@ tcp_route(const struct tcp_pcb *pcb, const ip_addr_t *src, const ip_addr_t *dst)
   }
 }
 
+#if TCP_CALCULATE_EFF_SEND_MSS
+/* The route table may choose a different MTU or have no route at all when
+   the application has bound this connection to a particular interface. */
+u16_t
+tcp_eff_send_mss_pcb(const struct tcp_pcb *pcb, u16_t peer_mss)
+{
+  struct netif *netif = tcp_route(pcb, &pcb->local_ip, &pcb->remote_ip);
+  return tcp_eff_send_mss_netif(peer_mss, netif, &pcb->remote_ip);
+}
+#endif
+
 /**
  * Create a TCP segment with prefilled header.
  *

@@ -90,7 +90,7 @@ struct tcp_pcb *tcp_input_pcb;
 /* Forward declarations. */
 static err_t tcp_process(struct tcp_pcb *pcb);
 static void tcp_receive(struct tcp_pcb *pcb);
-static void tcp_parseopt(struct tcp_pcb *pcb);
+static void tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss);
 
 static void tcp_listen_input(struct tcp_pcb_listen *pcb);
 static void tcp_timewait_input(struct tcp_pcb *pcb);
@@ -701,12 +701,12 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
     TCP_REG_ACTIVE(npcb);
 
     /* Parse any options in the SYN. */
-    tcp_parseopt(npcb);
+    tcp_parseopt(npcb, &npcb->mss);
     npcb->snd_wnd = tcphdr->wnd;
     npcb->snd_wnd_max = npcb->snd_wnd;
 
 #if TCP_CALCULATE_EFF_SEND_MSS
-    npcb->mss = tcp_eff_send_mss(npcb->mss, &npcb->local_ip, &npcb->remote_ip);
+    npcb->mss = tcp_eff_send_mss_pcb(npcb, npcb->mss);
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
 
     MIB2_STATS_INC(mib2.tcppassiveopens);
@@ -791,6 +791,7 @@ static err_t
 tcp_process(struct tcp_pcb *pcb)
 {
   struct tcp_seg *rseg;
+  u16_t peer_mss;
   u8_t acceptable = 0;
   err_t err;
 
@@ -850,7 +851,10 @@ tcp_process(struct tcp_pcb *pcb)
   pcb->keep_cnt_sent = 0;
   pcb->persist_probe = 0;
 
-  tcp_parseopt(pcb);
+  /* Adopt the peer's MSS only when completing an active open. A duplicate
+     SYN must preserve the effective MSS chosen for a passive open. */
+  peer_mss = pcb->mss;
+  tcp_parseopt(pcb, &peer_mss);
 
   if (flags & TCP_SYN) {
     /* accept SYN only in 2 states: */
@@ -877,7 +881,9 @@ tcp_process(struct tcp_pcb *pcb)
         pcb->state = ESTABLISHED;
 
 #if TCP_CALCULATE_EFF_SEND_MSS
-        pcb->mss = tcp_eff_send_mss(pcb->mss, &pcb->local_ip, &pcb->remote_ip);
+        pcb->mss = tcp_eff_send_mss_pcb(pcb, peer_mss);
+#else
+        pcb->mss = peer_mss;
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
 
         pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
@@ -1964,12 +1970,12 @@ tcp_get_next_optbyte(void)
  * Parses the options contained in the incoming segment.
  *
  * Called from tcp_listen_input() and tcp_process().
- * Currently, only the MSS option is supported!
  *
  * @param pcb the tcp_pcb for which a segment arrived
+ * @param peer_mss receives the peer's MSS if the SYN includes an offer
  */
 static void
-tcp_parseopt(struct tcp_pcb *pcb)
+tcp_parseopt(struct tcp_pcb *pcb, u16_t *peer_mss)
 {
   u8_t data;
   u16_t mss;
@@ -1978,6 +1984,7 @@ tcp_parseopt(struct tcp_pcb *pcb)
 #endif
 
   LWIP_ASSERT("tcp_parseopt: invalid pcb", pcb != NULL);
+  LWIP_UNUSED_ARG(pcb); /* Only negotiated options require the PCB. */
 
   /* Parse the TCP MSS option, if present. */
   if (tcphdr_optlen != 0) {
@@ -2007,7 +2014,7 @@ tcp_parseopt(struct tcp_pcb *pcb)
              already queued for sending, which tcp_write() does not resegment. */
           if (flags & TCP_SYN) {
             /* Limit the mss to the configured TCP_MSS and prevent division by zero */
-            pcb->mss = ((mss > TCP_MSS) || (mss == 0)) ? TCP_MSS : mss;
+            *peer_mss = ((mss > TCP_MSS) || (mss == 0)) ? TCP_MSS : mss;
           }
           break;
 #if LWIP_WND_SCALE
