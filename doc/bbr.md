@@ -103,11 +103,13 @@ Call `tcp_get_congestion_info(pcb, &info)` with a `struct tcp_cc_info` on the ow
 | `mode` | `TCP_CC_STARTUP`, `TCP_CC_DRAIN`, `TCP_CC_PROBE_BW` or `TCP_CC_PROBE_RTT`. Inactive before establishment. |
 | `bandwidth`, `pacing_rate` | Estimated delivery rate and requested send rate in payload bytes/s. The latter can exceed the former while probing. |
 | `min_rtt_us` | Minimum RTT estimate in microseconds. Zero means no usable measurement yet. |
-| `cwnd`, `in_flight`, `send_quantum` | Congestion limit, outstanding volume and burst budget in bytes. |
+| `cwnd`, `in_flight`, `send_quantum` | Congestion limit, estimated flight size and burst budget, all in bytes. |
 | `delivered`, `lost` | Cumulative payload bytes newly acknowledged or declared lost. Loss declarations include retries later found spurious. |
 | `app_limited`, `in_recovery` | Whether the sender has marked a gap in application supply or is recovering from loss. ProbeRTT also marks samples application-limited. |
 
 [The sampler](../src/core/tcp_rate.c) records successful transmissions. It divides delivered bytes by the longer of the send and ACK intervals to limit inflation from compressed ACKs. A selectively acknowledged range is credited once, including across a later cumulative ACK, a split retry or a discarded SACK scoreboard. SYN and FIN consume sequence space without increasing delivery. RTT sampling excludes ambiguous retransmissions.
+
+A timeout can reduce `in_flight` to zero while the original packets are still on the way. A retry preserves the sampling timestamps from the most recent delivery or, before the first delivery, from the first send. If the ACK arrives less than one minimum RTT after the retry selected for the sample, the sender credits the delivered bytes and skips the rate estimate.
 
 After a timeout, [new SACK reports](instances.md#reading-delivery-reports) can credit original transmissions still waiting for retry. For example, suppose four 1,000-byte segments were sent and the first was retried. An ACK of segment 1 with a SACK of segments 3 and 4 brings the delivered count to 3,000 bytes. After the sender retries segment 2, it has 1,000 bytes in flight and has sent six data packets in total. The final cumulative ACK brings the count to 4,000 bytes.
 

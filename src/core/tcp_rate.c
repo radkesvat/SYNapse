@@ -116,7 +116,10 @@ tcp_rate_sent(struct tcp_pcb *pcb, struct tcp_seg *seg, u64_t now_us)
     cc->probe.app_limited = (tx->flags & RATE_APP_LIMITED) != 0;
   }
 #endif
-  if (!cc->in_flight) {
+  /* tcp_output advances snd_nxt after this snapshot. Loss can reduce
+   * in_flight to zero while earlier sends still await a cumulative ACK.
+   * A lone persist probe advances snd_nxt without starting a sample. */
+  if (pcb->lastack == pcb->snd_nxt || (tx->flags & RATE_PERSIST)) {
     /* A sender can be idle since establishment, before its first data ACK. */
     if (cc->app_limited && !(flags & RATE_RETRANSMIT)) {
       cc->ops->event(pcb, TCP_CC_TX_START, now_us);
@@ -241,6 +244,11 @@ rate_delivered(struct tcp_pcb *pcb, struct tcp_rate_sample *rs, struct tcp_seg *
     rs->sent_us = tx->sent_us;
     rs->end_seq = end;
     rs->interval_us = (u32_t)LWIP_MIN(LWIP_MAX(ack_interval, tx->send_elapsed_us), LWIP_UINT32_MAX);
+    /* A long wait before a retry can hide an ACK too early for that
+     * retry. Keep the delivery credit and discard the rate sample. */
+    if ((tx->flags & RATE_RETRANSMIT) && (!age || age < pcb->cc.min_rtt_us)) {
+      rs->interval_us = 0;
+    }
     rs->tx_in_flight = tx->tx_in_flight;
     rs->lost = tx->lost; /* converted to a delta after loss detection */
     rs->app_limited = (tx->flags & RATE_APP_LIMITED) != 0;

@@ -397,7 +397,7 @@ fast_recovery(u8_t algorithm)
 }
 
 static void
-window_probe(u8_t algorithm)
+window_probe(u8_t algorithm, u32_t probe_acked)
 {
   struct connection c;
   open_peer(&c, algorithm, 0, 0);
@@ -410,14 +410,17 @@ window_probe(u8_t algorithm)
   CHECK(tcp_zero_window_probe(c.pcb) == ERR_MEM && c.pcb->snd_nxt == c.base);
   CHECK(tcp_zero_window_probe(c.pcb) == ERR_OK && c.pcb->snd_nxt == c.base + 1U);
   test_advance(rtt_ms);
-  input(&c, TCP_ACK, c.base + 1U, 0, 0);
-  CHECK(c.pcb->cc.delivered == 1 && !c.pcb->cc.bw && !c.pcb->cc.in_flight);
+  input(&c, TCP_ACK, c.base + probe_acked, 0, 0);
+  CHECK(c.pcb->cc.delivered == probe_acked && !c.pcb->cc.bw && !c.pcb->cc.in_flight);
   c.window = c.size;
-  input(&c, TCP_ACK, c.base + 1U, 0, 0);
-  CHECK(c.sent == 2 && c.pcb->cc.in_flight == c.size - 1U);
+  input(&c, TCP_ACK, c.base + probe_acked, 0, 0);
+  CHECK(c.sent == 2 && c.pcb->cc.in_flight == c.size - probe_acked);
   test_advance(rtt_ms);
   input(&c, TCP_ACK, c.base + c.size, 0, 0);
   CHECK(c.pcb->cc.delivered == c.size && !c.pcb->cc.in_flight);
+  /* The first measured send is the one after the window opens, even
+   * when the peer did not accept the probe byte. */
+  CHECK(c.pcb->cc.bw == (c.size - probe_acked) * 1000U / rtt_ms);
   stop(&c);
 }
 
@@ -479,8 +482,10 @@ static void
 timeout_recovery(u8_t algorithm, int spurious)
 {
   struct connection c;
+  u64_t start_us;
   open_peer(&c, algorithm, 0, LWIP_TCP_SACK_IN);
   queue(&c, 3);
+  start_us = tcp_now_us();
   flush(&c);
   CHECK(c.sent == 3 && !c.pcb->cc.app_limited);
   test_advance(1000);
@@ -499,6 +504,9 @@ timeout_recovery(u8_t algorithm, int spurious)
   input(&c, TCP_ACK, c.base + 3U * c.size, 0, 0);
   CHECK(!c.pcb->cc.in_recovery && !c.pcb->cc.in_flight && c.pcb->cc.delivered == 3U * c.size);
   CHECK(!c.pcb->unacked && !c.pcb->unsent);
+  /* The first delivery covers the whole flight, including the wait for
+   * the timeout and the refused retry, even if recovery is undone. */
+  CHECK(c.pcb->cc.bw == c.pcb->cc.delivered * 1000000U / (tcp_now_us() - start_us));
 #if LWIP_TCP_RACK && LWIP_TCP_TIMESTAMPS
   /* The ACK covers the original flight. Only an echo older than the
    * sole retransmission is evidence of reordering. */
@@ -824,7 +832,8 @@ exercise(u8_t algorithm)
   partial_delivery(algorithm);
   close_with_pending_output(algorithm);
   fast_recovery(algorithm);
-  window_probe(algorithm);
+  window_probe(algorithm, 1);
+  window_probe(algorithm, 0);
   ack_before_pacing_timer(algorithm);
   timeout_recovery(algorithm, 0);
 #if LWIP_TCP_RACK && LWIP_TCP_TIMESTAMPS

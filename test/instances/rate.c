@@ -225,6 +225,7 @@ loss_during_ack(void)
 {
   struct flight f;
   start(&f);
+  f.pcb.cc.min_rtt_us = 10000;
   send_new(&f, 0, 1000);
   send_new(&f, 1, 1000);
   test_advance(20);
@@ -238,6 +239,13 @@ loss_during_ack(void)
   CHECK(f.rs.now_us >= f.loss.now_us);
   CHECK(f.rs.interval_us == 20000 && f.rs.rtt_us == 20000);
   CHECK(f.rs.new_lost == 1000 && f.rs.lost == 1000 && !f.rs.in_flight);
+  /* The SACK and loss emptied the flight estimate. The retry still
+   * spans 21 ms of sends, longer than the 11 ms between ACKs. */
+  tcp_rate_sent(&f.pcb, &f.seg[0], tcp_now_us());
+  test_advance(10);
+  deliver(&f, 2000, NULL);
+  CHECK(f.rs.acked == 1000 && !f.rs.rtt_us && !f.rs.in_flight);
+  CHECK(f.rs.interval_us == 21000 && f.rs.rate == 47619);
 }
 
 void
