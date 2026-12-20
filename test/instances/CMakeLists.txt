@@ -47,11 +47,22 @@ add_stack_test(private_ack   1 0 1)
 add_stack_test(shared        1 1 0)
 add_stack_test(shared_ack    1 1 1)
 
-# Sender SACK works independently of receiver SACK reporting.
-add_raw_test(sack_in main.c 0 0 0)
-target_sources(sack_in PRIVATE rack.c)
-target_compile_definitions(sack_in PRIVATE
-    TEST_TCP_RECOVERY=1 LWIP_TCP_SACK_IN=1 LWIP_TCP_SACK_OUT=0)
+# Sender loss recovery is independent of receiver SACK reporting and ACK batching.
+function(add_sender_test name multi shared ack rack)
+    add_raw_test(${name} main.c ${multi} ${shared} ${ack})
+    target_sources(${name} PRIVATE rack.c)
+    target_compile_definitions(${name} PRIVATE
+        TEST_TCP_RECOVERY=1 LWIP_TCP_SACK_IN=1 LWIP_TCP_RACK=${rack} ${ARGN})
+    if(shared)
+        target_link_libraries(${name} PRIVATE Threads::Threads)
+    endif()
+endfunction()
+
+add_sender_test(sack_in     0 0 0 0 LWIP_TCP_SACK_OUT=0)
+add_sender_test(rack        0 0 0 1 LWIP_TCP_TIMESTAMPS=1)
+add_sender_test(rack_no_ts  1 0 0 1 LWIP_TCP_SACK_OUT=0 LWIP_TCP_TIMESTAMPS=0 LWIP_WND_SCALE=0)
+add_sender_test(rack_ack    1 1 1 1 LWIP_TCP_TIMESTAMPS=1)
+add_sender_test(rack_manual 0 0 1 1 LWIP_TIMERS=0 LWIP_NOASSERT=1)
 
 add_stack_test(single_netif  1 0 1)
 target_compile_definitions(single_netif PRIVATE LWIP_SINGLE_NETIF=1 LWIP_NOASSERT=1)

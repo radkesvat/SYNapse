@@ -107,6 +107,7 @@
 #include "lwip/memp.h"
 #include "lwip/tcp.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcp_rack.h"
 #if LWIP_MULTI_INSTANCE
 #include "lwip/sys.h"
 #endif
@@ -322,7 +323,7 @@ tcp_ack_batch_cancel(struct tcp_pcb *pcb)
 static int
 tcp_ack_can_defer(const struct tcp_pcb *pcb)
 {
-  if ((pcb->state != ESTABLISHED) ||
+  if ((pcb->state != ESTABLISHED) || tcp_rack_in_recovery(pcb) ||
       (pcb->flags & (TF_ACK_NOW | TF_INFR | TF_RTO | TF_RXCLOSED | TF_FIN | TF_CLOSEPEND))) {
     return 0;
   }
@@ -1794,6 +1795,11 @@ tcp_fasttmr_start:
     if (pcb->last_timer != tcp_timer_ctr) {
       struct tcp_pcb *next;
       pcb->last_timer = tcp_timer_ctr;
+#if LWIP_TCP_RACK
+      if (tcp_rack_on_timer(pcb)) {
+        tcp_output(pcb);
+      }
+#endif
       /* send delayed ACKs */
       if (pcb->flags & TF_ACK_DELAY) {
         LWIP_DEBUGF(TCP_DEBUG, ("tcp_fasttmr: delayed ACK\n"));

@@ -1,4 +1,4 @@
-# Independent stacks, ACK batching and TCP SACK
+# Independent stacks, ACK batching and TCP loss recovery
 
 A **stack instance** owns a raw lwIP stack. A **worker** is the execution context that creates and drives it. A worker can alternate among instances, and separate workers can run their own instances concurrently. SYNapse creates no worker threads or event loops.
 
@@ -68,7 +68,7 @@ Each eligible established connection queues at most one ACK. Output uses the cur
 
 Ports implementing additional TCP recovery can veto batching with `LWIP_HOOK_TCP_ACK_BATCH_BLOCKED(pcb)`. A port may set `LWIP_HOOK_TCP_WND_UPDATE_THRESHOLD(pcb)` to tune standalone credit updates when the peer has ample advertised space. See the [packet-level tests](../test/instances/ack.c).
 
-## TCP selective acknowledgements
+## TCP loss recovery
 
 The same options work in single-stack builds, with or without a TCP/IP thread, and in owner-driven instances. Enable the parts your application needs in `lwipopts.h`.
 
@@ -76,12 +76,25 @@ The same options work in single-stack builds, with or without a TCP/IP thread, a
 | --- | --- |
 | `LWIP_TCP_SACK_OUT` | Report received ranges that remain in the out-of-order queue. Requires `TCP_QUEUE_OOSEQ`. Each connection stores up to `LWIP_TCP_MAX_SACK_NUM` ranges. |
 | `LWIP_TCP_SACK_IN` | Use incoming selective acknowledgements to track fully delivered segments. Adds per-connection counters and a flag byte per segment. The parser shares space for four ranges across the stack. |
+| `LWIP_TCP_RACK` | Use transmission times for loss detection, proportional rate reduction (PRR) and tail loss probes. Requires `LWIP_TCP_SACK_IN` and 64-bit integer types. Adds per-connection recovery state and a send timestamp per segment. |
 
 Each option defaults to zero. The two SACK directions can be enabled independently. Either one advertises SACK permission on an active open. A passive open returns permission only when the peer offered it. A peer without SACK keeps classic duplicate-ACK recovery. With sender SACK alone the stack can discount selectively delivered data when admitting new sends outside classic recovery.
 
 ### Reading delivery reports
 
 The sender accepts a cumulative ACK between the oldest outstanding byte and the send edge, inclusive. A repeated ACK can report new ranges. A SACK marks entire retained send segments. The sender keeps their storage until a cumulative ACK covers them because the receiver may discard out-of-order data. If a cumulative ACK stops at a segment previously reported delivered, the sender discards the stale marks. Ordinary retransmission timeout recovery also clears the scoreboard.
+
+RACK checks whether newer transmissions have arrived while older ones are still missing. It waits for the reordering allowance before declaring a loss. Retries stay on the unacknowledged queue. Only successful output consumes PRR credit and updates send history. With `LWIP_TCP_TIMESTAMPS=1`, negotiated timestamp echoes can identify a spurious first retry and restore the previous congestion window. Loss detection also works without wire timestamps. During recovery, SYNapse automatically excludes the connection from ACK batching.
+
+### Scheduling recovery
+
+RACK needs a monotonic millisecond clock from `sys_now()` even when TCP timestamps are disabled.
+
+An eligible tail probe waits for twice the smoothed RTT, with a 10 ms floor. A successful new send or a cumulative ACK restarts the delay. A further probe requires a fresh RTT sample. Without one, the ordinary retransmission timeout remains available.
+
+Timer-driven recovery runs on `tcp_fasttmr()`. ACK-driven detection runs during input in every configuration.
+
+See the [sender implementation](../src/core/tcp_rack.c) and [packet cases](../test/instances/rack.c).
 
 ## Memory and shutdown
 

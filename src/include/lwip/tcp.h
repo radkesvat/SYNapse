@@ -327,6 +327,36 @@ struct tcp_pcb {
   u32_t rack_sacked_bytes;
   u16_t rack_sacked_out;
 #endif
+#if LWIP_TCP_RACK
+  u16_t rack_state;               /* TCP_RACK_* in priv/tcp_rack.h */
+  u32_t rack_xmit_ms;             /* transmit time of the latest-sent delivered segment */
+  u32_t rack_end_seq;             /* its end sequence */
+  u32_t rack_retransmit_high_seq; /* snd_nxt at the last send below the send edge */
+  u32_t rack_rtt_ms;              /* RTT sample from the latest eligible delivery */
+  u32_t rack_fack;                /* highest delivered end sequence */
+  u32_t rack_min_rtt_ms;
+  u32_t rack_srtt_ms;
+  u32_t rack_recover; /* snd_nxt when recovery started */
+#if LWIP_TCP_TIMESTAMPS
+  u32_t rack_retrans_stamp; /* wire timestamp of the undo candidate */
+  u32_t rack_undo_end_seq;
+  u32_t rack_ts_ecr; /* timestamp echo of the ACK being processed */
+  tcpwnd_size_t rack_undo_cwnd;
+  tcpwnd_size_t rack_undo_ssthresh;
+#endif
+  u32_t rack_lost_bytes; /* losses awaiting retransmission */
+  u32_t rack_delivered;  /* newly delivered bytes on this ACK */
+  u32_t rack_prr_delivered;
+  u32_t rack_prr_out;
+  u32_t rack_prr_credit;  /* remaining recovery send allowance */
+  u32_t rack_recover_fs;  /* flight size when recovery started */
+  u32_t rack_progress_ms; /* last new send or cumulative ACK */
+  u32_t rack_probe_start_seq;
+  u32_t rack_probe_end_seq;
+  u32_t rack_probe_bytes; /* extra probe bytes in flight */
+  u16_t rack_ack_wnd;     /* wire window from the last admitted ACK */
+  u8_t rack_reo_steps;
+#endif
 
   /* congestion avoidance/control variables */
   tcpwnd_size_t cwnd;

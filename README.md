@@ -9,6 +9,7 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#firmware-integration">Firmware integration</a> ·
   <a href="#workers-and-ack-batches">Workers and ACK batches</a> ·
+  <a href="#tcp-loss-recovery">Loss recovery</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#contributing">Contributing</a>
 </p>
@@ -24,6 +25,8 @@ Build for IPv4, IPv6, or both. Enable just the services your device needs, from 
 | TCP scenario | What SYNapse does |
 | --- | --- |
 | A burst of in-order data arrives | An [explicit ACK batch](#workers-and-ack-batches) lets one cumulative ACK cover several segments. Outgoing data can carry the ACK. |
+| An ACK reports a gap | With [RACK enabled](#tcp-loss-recovery), TCP compares send times and allows for reordering before retransmitting missing data. |
+| ACKs stop near the end of a flight | A tail loss probe can request feedback before the retransmission timeout. |
 | A fast retransmit fails | At the next retransmission timeout, TCP [retries the missing segment first](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L833-L882). |
 | The peer advertises a smaller window | TCP can [split queued data](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2196-L2241) without losing bytes or sending `FIN` too early. |
 | TCP timestamps leave little room for data | [`tcp_write()` accounts for option padding](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2250-L2313) when sizing the payload. |
@@ -78,6 +81,20 @@ ctest --test-dir build/instances --output-on-failure
 ```
 
 See the [integration guide](doc/instances.md) for owner scopes, packet ownership, timer deadlines, shared memory and teardown. The usual `lwip_init()` and `tcpip_init()` entry points remain available in single-stack builds.
+
+## TCP loss recovery
+
+These features work with a single stack or independent instances. All three default to off. To enable them together, set the following options in `lwipopts.h` and rebuild the stack and its callers.
+
+```c
+#define LWIP_TCP_SACK_OUT 1  /* Report out-of-order bytes retained locally. */
+#define LWIP_TCP_SACK_IN  1  /* Track ranges the peer has received. */
+#define LWIP_TCP_RACK     1  /* Detect loss by send time and probe a silent tail. */
+```
+
+Peers without SACK permission keep classic fast retransmit. With SACK, RACK uses a reordering allowance and limits recovery sends to the available credit and peer window. Negotiated TCP timestamps can help undo a spurious recovery.
+
+The [recovery guide](doc/instances.md#tcp-loss-recovery) covers memory, timing and fallback behavior. The [packet tests](test/instances/rack.c) run with the worker tests above.
 
 ## Performance
 

@@ -99,6 +99,8 @@
  * a TCP/IP thread. For multiple independent raw stacks on one or more
  * workers, see @ref lwip_instances. To coalesce ACKs over a bounded
  * receive burst, see tcp_ack_batch_begin() and tcp_ack_batch_end().
+ * For sender-side selective acknowledgements and time-based loss recovery,
+ * see @ref LWIP_TCP_SACK_IN and @ref LWIP_TCP_RACK.
  */
 
 /**

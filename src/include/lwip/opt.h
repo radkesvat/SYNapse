@@ -1392,6 +1392,16 @@ void lwip_instance_assert_current(void);
 #endif
 
 /**
+ * LWIP_TCP_RACK==1: Use transmission times and SACK delivery information
+ * for loss detection, proportional rate reduction and tail loss probes.
+ * Requires LWIP_TCP_SACK_IN and 64-bit integer types. Negotiated timestamps
+ * allow undo of spurious recovery. Drive tcp_fasttmr() regularly.
+ */
+#if !defined LWIP_TCP_RACK || defined __DOXYGEN__
+#define LWIP_TCP_RACK 0
+#endif
+
+/**
  * LWIP_TCP_MAX_SACK_NUM: The maximum number of SACK values to include in TCP segments.
  * Must be at least 1, but is only used if LWIP_TCP_SACK_OUT is enabled.
  * NOTE: Even though we never send more than 3 or 4 SACK ranges in a single segment

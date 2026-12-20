@@ -76,7 +76,7 @@
 #include "lwip/stats.h"
 #include "lwip/ip6.h"
 #include "lwip/ip6_addr.h"
-#if LWIP_TCP_TIMESTAMPS
+#if LWIP_TCP_TIMESTAMPS || LWIP_TCP_RACK
 #include "lwip/sys.h"
 #endif
 
@@ -128,6 +128,7 @@
 
 /* Forward declarations.*/
 static err_t tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif);
+static int tcp_output_segment_busy(const struct tcp_seg *seg);
 static err_t tcp_output_control_segment_netif(const struct tcp_pcb *pcb, struct pbuf *p,
                                               const ip_addr_t *src, const ip_addr_t *dst,
                                               struct netif *netif);
@@ -190,6 +191,9 @@ tcp_create_segment(const struct tcp_pcb *pcb, struct pbuf *p, u8_t hdrflags, u32
   seg->next = NULL;
 #if LWIP_TCP_SACK_IN
   seg->rack_flags = 0;
+#endif
+#if LWIP_TCP_RACK
+  seg->rack_xmit_ms = 0;
 #endif
   seg->p = p;
   LWIP_ASSERT("p->tot_len >= optlen", p->tot_len >= optlen);
@@ -957,6 +961,13 @@ tcp_split_unsent_seg(struct tcp_pcb *pcb, u16_t split)
   seg->flags |= TF_SEG_DATA_CHECKSUMMED;
 #endif /* TCP_CHECKSUM_ON_COPY */
 
+#if LWIP_TCP_RACK
+  /* Only a remainder containing previously sent bytes inherits history. */
+  if ((useg->rack_flags & TCP_SEG_SENT) && TCP_SEQ_LT(lwip_ntohl(seg->tcphdr->seqno), pcb->snd_nxt)) {
+    seg->rack_xmit_ms = useg->rack_xmit_ms;
+    seg->rack_flags = useg->rack_flags & (TCP_SEG_SENT | TCP_SEG_RETRANS);
+  }
+#endif
   /* Remove this segment from the queue since trimming it may free pbufs */
   pcb->snd_queuelen -= pbuf_clen(useg->p);
 
@@ -1260,6 +1271,35 @@ tcp_build_wnd_scale_option(u32_t *opts)
 }
 #endif
 
+#if LWIP_TCP_RACK
+/* Leave retries on unacked so SACK input and RTO can find them even if a
+ * driver retains the pbuf, output fails or no recovery credit remains. */
+static err_t
+tcp_output_retries(struct tcp_pcb *pcb, struct netif *netif, u32_t wnd)
+{
+  struct tcp_seg *retry;
+  for (retry = pcb->unacked; retry != NULL && tcp_rack_output_pending(pcb); retry = retry->next) {
+    err_t err;
+    if (!tcp_rack_retry_pending(pcb, retry)) {
+      continue;
+    }
+    if (tcp_output_segment_busy(retry) || !tcp_rack_sendable(pcb, retry, wnd)) {
+      break;
+    }
+    err = tcp_output_segment(retry, pcb, netif);
+    if (err != ERR_OK) {
+      tcp_set_flags(pcb, TF_NAGLEMEMERR);
+      return err;
+    }
+    MIB2_STATS_INC(mib2.tcpretranssegs);
+    pcb->rttest = 0; /* The RTT of a retransmission is ambiguous. */
+    pcb->rtime = 0;
+    tcp_clear_flags(pcb, TF_ACK_DELAY | TF_ACK_NOW);
+  }
+  return ERR_OK;
+}
+#endif
+
 /**
  * @ingroup tcp_raw
  * Find out what we can send and send it
@@ -1274,7 +1314,10 @@ tcp_output(struct tcp_pcb *pcb)
   struct tcp_seg *seg, *useg;
   u32_t wnd, snd_nxt;
   err_t err;
-  struct netif *netif;
+  struct netif *netif = NULL;
+#if LWIP_TCP_RACK
+  int retry_pending;
+#endif
 #if TCP_CWND_DEBUG
   s16_t i = 0;
 #endif /* TCP_CWND_DEBUG */
@@ -1299,6 +1342,38 @@ tcp_output(struct tcp_pcb *pcb)
 
   seg = pcb->unsent;
 
+#if LWIP_TCP_RACK
+  retry_pending = tcp_rack_output_pending(pcb);
+  if (seg != NULL || retry_pending) {
+#else
+  if (seg != NULL) {
+#endif
+    netif = tcp_route(pcb, &pcb->local_ip, &pcb->remote_ip);
+    if (netif == NULL) {
+      return ERR_RTE;
+    }
+
+    /* If we don't have a local IP address, we get one from netif */
+    if (ip_addr_isany(&pcb->local_ip)) {
+      const ip_addr_t *local_ip = ip_netif_get_local_ip(netif, &pcb->remote_ip);
+      if (local_ip == NULL) {
+        return ERR_RTE;
+      }
+      ip_addr_copy(pcb->local_ip, *local_ip);
+    }
+  }
+#if LWIP_TCP_RACK
+  if (retry_pending) {
+    err = tcp_output_retries(pcb, netif, wnd);
+    if (err != ERR_OK) {
+      return err;
+    }
+    if (tcp_rack_output_pending(pcb)) {
+      seg = NULL; /* Give the earliest pending retry priority over new data. */
+    }
+  }
+#endif
+
   if (seg == NULL) {
     LWIP_DEBUGF(TCP_OUTPUT_DEBUG, ("tcp_output: nothing to send (%p)\n",
                                    (void *)pcb->unsent));
@@ -1321,20 +1396,6 @@ tcp_output(struct tcp_pcb *pcb)
                  pcb->snd_wnd, pcb->cwnd, wnd,
                  lwip_ntohl(seg->tcphdr->seqno) - pcb->lastack + seg->len,
                  lwip_ntohl(seg->tcphdr->seqno), pcb->lastack));
-  }
-
-  netif = tcp_route(pcb, &pcb->local_ip, &pcb->remote_ip);
-  if (netif == NULL) {
-    return ERR_RTE;
-  }
-
-  /* If we don't have a local IP address, we get one from netif */
-  if (ip_addr_isany(&pcb->local_ip)) {
-    const ip_addr_t *local_ip = ip_netif_get_local_ip(netif, &pcb->remote_ip);
-    if (local_ip == NULL) {
-      return ERR_RTE;
-    }
-    ip_addr_copy(pcb->local_ip, *local_ip);
   }
 
   /* Handle the current segment not fitting within the window */
@@ -1540,6 +1601,9 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
   err_t err;
   u16_t len;
   u32_t *opts;
+#if LWIP_TCP_RACK
+  u32_t send_time;
+#endif
 #if LWIP_TCP_ACK_BATCH
   struct tcp_advertisement advertised = { 0 };
 #endif
@@ -1595,8 +1659,19 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 
   if (seg->flags & TF_SEG_OPTS_TS) {
     tcp_build_timestamp_option(pcb, opts);
+#if LWIP_TCP_RACK
+    /* Timestamp-based undo must compare against the actual wire value. */
+    send_time = lwip_ntohl(opts[1]);
+#endif
     opts += 3;
   }
+#if LWIP_TCP_RACK
+  else {
+    send_time = sys_now();
+  }
+#endif
+#elif LWIP_TCP_RACK
+  send_time = sys_now();
 #endif
 #if LWIP_WND_SCALE
   if (seg->flags & TF_SEG_OPTS_WND_SCALE) {
@@ -1699,6 +1774,11 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 #if LWIP_TCP_ACK_BATCH
   tcp_commit_advertisement(pcb, &advertised, err);
 #endif
+#if LWIP_TCP_RACK
+  if (err == ERR_OK) {
+    tcp_rack_on_transmit(pcb, seg, send_time);
+  }
+#endif
 
 #if TCP_CHECKSUM_ON_COPY
   if (seg_chksum_was_swapped) {
@@ -1746,7 +1826,7 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
     return ERR_VAL;
   }
 #if LWIP_TCP_SACK_IN
-  /* A failed busy check must leave the live scoreboard intact. */
+  /* A failed busy check must leave the live scoreboard and probe intact. */
   tcp_rack_on_rto(pcb);
 #endif
   /* If fast retransmit requeues the oldest segment and output fails, it stays
@@ -1805,6 +1885,9 @@ void
 tcp_rexmit_rto_commit(struct tcp_pcb *pcb)
 {
   LWIP_ASSERT("tcp_rexmit_rto_commit: invalid pcb", pcb != NULL);
+#if LWIP_TCP_RACK
+  tcp_rack_on_rto_commit(pcb);
+#endif
 
   /* increment number of retransmissions */
   if (pcb->nrtx < 0xFF) {

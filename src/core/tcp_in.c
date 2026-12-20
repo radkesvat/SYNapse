@@ -1238,6 +1238,14 @@ tcp_receive(struct tcp_pcb *pcb)
 
 #if LWIP_TCP_SACK_IN
     if (sack_ack) {
+#if LWIP_TCP_RACK
+      /* Probe settlement compares wire windows even if the local window
+       * update rule ignored a change in the previous ACK. */
+      duplicate_ack = (pcb->rack_state & TCP_RACK_ACK_WND_VALID) && tcp_in.ackno == pcb->lastack &&
+                      tcp_in.tcplen == 0 && tcp_in.tcphdr->wnd == pcb->rack_ack_wnd;
+      pcb->rack_ack_wnd = tcp_in.tcphdr->wnd;
+      pcb->rack_state |= TCP_RACK_ACK_WND_VALID;
+#endif
       tcp_rack_on_ack(pcb, tcp_in.ackno, &tcp_in.sacks);
     }
 #endif
@@ -1275,12 +1283,11 @@ tcp_receive(struct tcp_pcb *pcb)
               if ((u8_t)(pcb->dupacks + 1) > pcb->dupacks) {
                 ++pcb->dupacks;
               }
-              if (pcb->dupacks > 3) {
-                /* Inflate the congestion window */
-                TCP_WND_INC(pcb->cwnd, pcb->mss);
-              }
-              if (pcb->dupacks >= 3) {
-                /* Do fast retransmit (checked via TF_INFR, not via dupacks count) */
+              if (pcb->dupacks >= 3 && !tcp_rack_active(pcb)) {
+                if (pcb->dupacks > 3) {
+                  TCP_WND_INC(pcb->cwnd, pcb->mss);
+                }
+                /* RACK handles its own loss detection and recovery window. */
                 tcp_rexmit_fast(pcb);
               }
             }
@@ -1315,7 +1322,7 @@ tcp_receive(struct tcp_pcb *pcb)
 
       /* Update the congestion control variables (cwnd and
          ssthresh). */
-      if (pcb->state >= ESTABLISHED) {
+      if (pcb->state >= ESTABLISHED && !tcp_rack_in_recovery(pcb)) {
         if (pcb->cwnd < pcb->ssthresh) {
           tcpwnd_size_t increase;
           /* limit to 1 SMSS segment during period following RTO */
@@ -2034,6 +2041,9 @@ tcp_parseopt(struct tcp_pcb *pcb)
 #if LWIP_TCP_SACK_IN
   tcp_in.sacks.count = 0;
 #endif
+#if LWIP_TCP_RACK && LWIP_TCP_TIMESTAMPS
+  pcb->rack_state &= (u16_t)~TCP_RACK_ECR_VALID;
+#endif
 
   /* Parse the TCP MSS option, if present. */
   if (tcp_in.tcphdr_optlen != 0) {
@@ -2113,6 +2123,13 @@ tcp_parseopt(struct tcp_pcb *pcb)
           } else if (TCP_SEQ_BETWEEN(pcb->ts_lastacksent, tcp_in.seqno, tcp_in.seqno + tcp_in.tcplen)) {
             pcb->ts_recent = tsval;
           }
+#if LWIP_TCP_RACK
+          if ((tcp_in.flags & TCP_ACK) && (pcb->flags & TF_TIMESTAMP)) {
+            pcb->rack_ts_ecr = tcp_get_next_optword();
+            pcb->rack_state |= TCP_RACK_ECR_VALID;
+            break;
+          }
+#endif
           /* Advance to next option (6 bytes already read) */
           tcp_in.tcp_optidx += LWIP_TCP_OPT_LEN_TS - 6;
           break;

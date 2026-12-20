@@ -270,6 +270,9 @@ struct tcp_seg {
 #if LWIP_TCP_SACK_IN
   u8_t rack_flags; /* TCP_SEG_* in priv/tcp_rack.h */
 #endif
+#if LWIP_TCP_RACK
+  u32_t rack_xmit_ms; /* last successful transmission, including time zero */
+#endif
   struct tcp_hdr *tcphdr;  /* the TCP header */
 };
 
