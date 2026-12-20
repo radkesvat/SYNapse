@@ -1395,7 +1395,8 @@ void lwip_instance_assert_current(void);
  * LWIP_TCP_RACK==1: Use transmission times and SACK delivery information
  * for loss detection, proportional rate reduction and tail loss probes.
  * Requires LWIP_TCP_SACK_IN and 64-bit integer types. Negotiated timestamps
- * allow undo of spurious recovery. Drive tcp_fasttmr() regularly.
+ * allow undo of spurious recovery. Built-in timers schedule precise deadlines.
+ * Ports providing their own timers should drive tcp_fasttmr() regularly.
  */
 #if !defined LWIP_TCP_RACK || defined __DOXYGEN__
 #define LWIP_TCP_RACK 0

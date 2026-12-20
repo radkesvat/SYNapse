@@ -76,7 +76,7 @@ The same options work in single-stack builds, with or without a TCP/IP thread, a
 | --- | --- |
 | `LWIP_TCP_SACK_OUT` | Report received ranges that remain in the out-of-order queue. Requires `TCP_QUEUE_OOSEQ`. Each connection stores up to `LWIP_TCP_MAX_SACK_NUM` ranges. |
 | `LWIP_TCP_SACK_IN` | Use incoming selective acknowledgements to track fully delivered segments. Adds per-connection counters and a flag byte per segment. The parser shares space for four ranges across the stack. |
-| `LWIP_TCP_RACK` | Use transmission times for loss detection, proportional rate reduction (PRR) and tail loss probes. Requires `LWIP_TCP_SACK_IN` and 64-bit integer types. Adds per-connection recovery state and a send timestamp per segment. |
+| `LWIP_TCP_RACK` | Use transmission times for loss detection, proportional rate reduction (PRR) and tail loss probes. Requires `LWIP_TCP_SACK_IN` and 64-bit integer types. Adds per-connection recovery and deadline state and a send timestamp per segment. |
 
 Each option defaults to zero. The two SACK directions can be enabled independently. Either one advertises SACK permission on an active open. A passive open returns permission only when the peer offered it. A peer without SACK keeps classic duplicate-ACK recovery. With sender SACK alone the stack can discount selectively delivered data when admitting new sends outside classic recovery.
 
@@ -88,13 +88,13 @@ RACK checks whether newer transmissions have arrived while older ones are still 
 
 ### Scheduling recovery
 
-RACK needs a monotonic millisecond clock from `sys_now()` even when TCP timestamps are disabled.
+RACK needs a monotonic millisecond clock from `sys_now()` even when TCP timestamps are disabled. With built-in timers, each connection can own one pending deadline for a reordering check or tail loss probe. The stack orders those deadlines separately from the fixed timeout pool. Recovery uses no `MEMP_NUM_SYS_TIMEOUT` entries. Releasing a connection unlinks it before its storage can be reused.
 
-An eligible tail probe waits for twice the smoothed RTT, with a 10 ms floor. A successful new send or a cumulative ACK restarts the delay. A further probe requires a fresh RTT sample. Without one, the ordinary retransmission timeout remains available.
+An eligible tail probe waits for twice the smoothed RTT, with a 10 ms floor. For example, with a 10 ms RTT and no further traffic the probe is due in 20 ms, even if the next TCP maintenance tick is much later. A successful new send or a cumulative ACK restarts the delay. A further probe requires a fresh RTT sample. Without one, the ordinary retransmission timeout remains available.
 
-Timer-driven recovery runs on `tcp_fasttmr()`. ACK-driven detection runs during input in every configuration.
+Owner-driven loops should recheck `lwip_instance_next_timeout()` after stack work and call `lwip_instance_poll()` at the reported deadline. Each recovery expiry consumes one budget unit. Single-stack main loops can use `sys_timeouts_sleeptime()` and `sys_check_timeouts()`. Delayed event-loop service still delays output. Ports with disabled or custom timers retain checks on `tcp_fasttmr()` at their own timer cadence. ACK-driven detection runs during input in every configuration.
 
-See the [sender implementation](../src/core/tcp_rack.c) and [packet cases](../test/instances/rack.c).
+See the [sender implementation](../src/core/tcp_rack.c), [packet cases](../test/instances/rack.c) and [deadline queue tests](../test/instances/rack_timer.c).
 
 ## Memory and shutdown
 

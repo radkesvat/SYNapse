@@ -67,6 +67,7 @@
 
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/priv/tcp_rack.h"
+#include "lwip/priv/tcp_rack_timer.h"
 #include "lwip/def.h"
 #include "lwip/mem.h"
 #include "lwip/memp.h"
@@ -1365,6 +1366,7 @@ tcp_output(struct tcp_pcb *pcb)
 #if LWIP_TCP_RACK
   if (retry_pending) {
     err = tcp_output_retries(pcb, netif, wnd);
+    tcp_rack_timer_update(pcb);
     if (err != ERR_OK) {
       return err;
     }
@@ -1457,6 +1459,8 @@ tcp_output(struct tcp_pcb *pcb)
     if (err != ERR_OK) {
       /* segment could not be sent, for whatever reason */
       tcp_set_flags(pcb, TF_NAGLEMEMERR);
+      /* A previously sent segment in this burst may have changed the deadline. */
+      tcp_rack_timer_update(pcb);
       return err;
     }
 #if TCP_OVERSIZE_DBGCHECK
@@ -1511,6 +1515,8 @@ tcp_output(struct tcp_pcb *pcb)
     pcb->unsent_oversize = 0;
   }
 #endif /* TCP_OVERSIZE */
+  /* Update only after snd_nxt and the unacked queue reflect the whole burst. */
+  tcp_rack_timer_update(pcb);
 
 output_done:
   tcp_clear_flags(pcb, TF_NAGLEMEMERR);
@@ -1827,6 +1833,7 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
   }
 #if LWIP_TCP_SACK_IN
   /* A failed busy check must leave the live scoreboard and probe intact. */
+  tcp_rack_timer_cancel(pcb);
   tcp_rack_on_rto(pcb);
 #endif
   /* If fast retransmit requeues the oldest segment and output fails, it stays

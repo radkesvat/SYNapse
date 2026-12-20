@@ -558,6 +558,39 @@ rack_probe_candidate(const struct tcp_pcb *pcb)
   return last;
 }
 
+u32_t
+tcp_rack_next_delay(const struct tcp_pcb *pcb, u32_t now)
+{
+  u32_t delay, scan_end;
+  if (!tcp_rack_active(pcb) || pcb->unacked == NULL || !pcb->snd_wnd) {
+    return SYS_TIMEOUTS_SLEEPTIME_INFINITE;
+  }
+  delay = rack_probe_delay(pcb, now);
+  if (!delay) {
+    if (rack_probe_candidate(pcb)) {
+      return 0;
+    }
+    /* A busy buffer or a window shrink can withhold an expired probe.
+     * Revisit on the next fast tick or ACK, without a zero-delay loop. */
+    delay = SYS_TIMEOUTS_SLEEPTIME_INFINITE;
+  }
+  scan_end = rack_scan_end(pcb);
+  if (scan_end != pcb->lastack) {
+    const struct tcp_seg *seg;
+    u32_t interval = pcb->rack_rtt_ms + rack_reorder_window(pcb);
+    for (seg = pcb->unacked; seg != NULL; seg = seg->next) {
+      if (TCP_SEQ_GEQ(lwip_ntohl(seg->tcphdr->seqno), scan_end)) {
+        break;
+      }
+      if (rack_loss_candidate(pcb, seg)) {
+        u32_t wait = rack_delay(now, seg->rack_xmit_ms, interval);
+        delay = LWIP_MIN(delay, wait);
+      }
+    }
+  }
+  return delay;
+}
+
 int
 tcp_rack_on_timer(struct tcp_pcb *pcb)
 {

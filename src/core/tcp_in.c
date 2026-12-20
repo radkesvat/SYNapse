@@ -48,6 +48,7 @@
 
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/priv/tcp_rack.h"
+#include "lwip/priv/tcp_rack_timer.h"
 #include "lwip/def.h"
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
@@ -1406,6 +1407,7 @@ tcp_receive(struct tcp_pcb *pcb)
 #if LWIP_TCP_SACK_IN
     if (sack_ack) {
       tcp_rack_after_ack(pcb, duplicate_ack, &tcp_in.sacks);
+      tcp_rack_timer_update(pcb);
     }
 #endif
     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_receive: pcb->rttest %" U32_F " rtseq %" U32_F " ackno %" U32_F "\n",

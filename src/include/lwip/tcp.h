@@ -354,7 +354,13 @@ struct tcp_pcb {
   u32_t rack_probe_start_seq;
   u32_t rack_probe_end_seq;
   u32_t rack_probe_bytes; /* extra probe bytes in flight */
-  u16_t rack_ack_wnd;     /* wire window from the last admitted ACK */
+#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+  /* One recovery deadline per connection, independent of the timeout pool. */
+  struct tcp_pcb *rack_timer_parent;
+  struct tcp_pcb *rack_timer_child[2];
+  u32_t rack_timer_due;
+#endif
+  u16_t rack_ack_wnd; /* wire window from the last admitted ACK */
   u8_t rack_reo_steps;
 #endif
 

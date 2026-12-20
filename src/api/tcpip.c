@@ -41,6 +41,7 @@
 #if !NO_SYS /* don't build if not configured for use in lwipopts.h */
 
 #include "lwip/priv/tcpip_priv.h"
+#include "lwip/priv/tcp_rack_timer.h"
 #include "lwip/sys.h"
 #include "lwip/memp.h"
 #include "lwip/mem.h"
@@ -82,6 +83,32 @@ tcpip_mbox_fetch(sys_mbox_t* mbox, void** msg)
 
 #else /* !LWIP_TIMERS */
 
+#if TCP_RACK_PRECISE_TIMERS && LWIP_TCPIP_CORE_LOCKING
+static u8_t tcpip_rack_wake_pending;
+
+static void
+tcpip_rack_wakeup(void *arg)
+{
+  /* The mailbox loop reads the new deadline after every message. */
+  LWIP_UNUSED_ARG(arg);
+  tcpip_rack_wake_pending = 0;
+}
+
+static void
+tcpip_rack_notify(void)
+{
+  /* A lock holder moved the next timeout forward while the TCP/IP thread
+   * slept. Never block under the core lock. A full inbox already wakes it.
+   * No PCB reference escapes, even if a close races the pending wake. */
+  static struct tcpip_msg wake;
+  if (!tcpip_rack_wake_pending) {
+    wake.type = TCPIP_MSG_CALLBACK_STATIC;
+    wake.msg.cb.function = tcpip_rack_wakeup;
+    tcpip_rack_wake_pending = sys_mbox_trypost(&tcpip_mbox, &wake) == ERR_OK;
+  }
+}
+#endif
+
 /**
  * Wait (forever) for a message to arrive in an mbox.
  * While waiting, timeouts are processed.
@@ -98,21 +125,22 @@ again:
   LWIP_ASSERT_CORE_LOCKED();
 
   sleeptime = sys_timeouts_sleeptime();
-  if (sleeptime == SYS_TIMEOUTS_SLEEPTIME_INFINITE) {
-    UNLOCK_TCPIP_CORE();
-    sys_arch_mbox_fetch(mbox, msg, 0);
-    LOCK_TCPIP_CORE();
-    return;
-  } else if (sleeptime == 0) {
+  if (sleeptime == 0) {
     sys_check_timeouts();
     /* We try again to fetch a message from the mbox. */
     goto again;
   }
 
+#if TCP_RACK_PRECISE_TIMERS && LWIP_TCPIP_CORE_LOCKING
+  tcp_rack_timer_wait(tcpip_rack_notify);
+#endif
   UNLOCK_TCPIP_CORE();
-  res = sys_arch_mbox_fetch(mbox, msg, sleeptime);
+  res = sys_arch_mbox_fetch(mbox, msg, sleeptime == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? 0 : sleeptime);
   LOCK_TCPIP_CORE();
-  if (res == SYS_ARCH_TIMEOUT) {
+#if TCP_RACK_PRECISE_TIMERS && LWIP_TCPIP_CORE_LOCKING
+  tcp_rack_timer_wait(NULL);
+#endif
+  if (sleeptime != SYS_TIMEOUTS_SLEEPTIME_INFINITE && res == SYS_ARCH_TIMEOUT) {
     /* If a SYS_ARCH_TIMEOUT value is returned, a timeout occurred
        before a message could be fetched. */
     sys_check_timeouts();

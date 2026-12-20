@@ -26,7 +26,7 @@ Build for IPv4, IPv6, or both. Enable just the services your device needs, from 
 | --- | --- |
 | A burst of in-order data arrives | An [explicit ACK batch](#workers-and-ack-batches) lets one cumulative ACK cover several segments. Outgoing data can carry the ACK. |
 | An ACK reports a gap | With [RACK enabled](#tcp-loss-recovery), TCP compares send times and allows for reordering before retransmitting missing data. |
-| ACKs stop near the end of a flight | A tail loss probe can request feedback before the retransmission timeout. |
+| ACKs stop near the end of a flight | A tail loss probe can request feedback before the retransmission timeout. The built-in timers track the probe's own deadline. |
 | A fast retransmit fails | At the next retransmission timeout, TCP [retries the missing segment first](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L833-L882). |
 | The peer advertises a smaller window | TCP can [split queued data](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2196-L2241) without losing bytes or sending `FIN` too early. |
 | TCP timestamps leave little room for data | [`tcp_write()` accounts for option padding](https://github.com/radkesvat/SYNapse/blob/998df611307e83483ea363620244dd683c3a93a0/test/unit/tcp/test_tcp.c#L2250-L2313) when sizing the payload. |

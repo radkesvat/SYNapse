@@ -79,7 +79,9 @@ int tcp_rack_in_recovery(const struct tcp_pcb *pcb);
 void tcp_rack_on_transmit(struct tcp_pcb *pcb, struct tcp_seg *seg, u32_t now);
 void tcp_rack_on_rto_commit(struct tcp_pcb *pcb);
 
-/* Return nonzero when tcp_output() should try a recovery send. */
+/* Earliest loss/probe deadline in milliseconds, or SYS_TIMEOUTS_SLEEPTIME_INFINITE.
+ * The timer hook returns nonzero when tcp_output() should try a recovery send. */
+u32_t tcp_rack_next_delay(const struct tcp_pcb *pcb, u32_t now);
 int tcp_rack_on_timer(struct tcp_pcb *pcb);
 
 int tcp_rack_output_pending(const struct tcp_pcb *pcb);

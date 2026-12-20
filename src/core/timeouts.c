@@ -44,6 +44,10 @@
 #include "lwip/timeouts.h"
 #include "lwip/priv/instance.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcp_rack_timer.h"
+#if TCP_RACK_PRECISE_TIMERS
+#include "lwip/priv/tcp_rack.h"
+#endif
 
 #include "lwip/def.h"
 #include "lwip/memp.h"
@@ -119,10 +123,25 @@ const int lwip_num_cyclic_timers = LWIP_ARRAYSIZE(lwip_cyclic_timers);
 
 #if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
 
+#if TCP_RACK_PRECISE_TIMERS
+/* Keep one deadline per connection without reserving any SYS_TIMEOUT pool
+ * entries. A complete binary heap provides O(1) next deadline and O(log n)
+ * cancellation/rearming, independent of how many idle PCBs are registered. */
+struct rack_heap {
+  struct tcp_pcb *root;
+  size_t count;
+  u32_t offset; /* sys_restart_timeouts() rebases all heap keys together */
+  u8_t coarse_timer;
+};
+#endif
+
 #if LWIP_MULTI_INSTANCE
 struct timeouts_state {
   struct sys_timeo *head;
   u32_t due;
+#if TCP_RACK_PRECISE_TIMERS
+  struct rack_heap rack;
+#endif
 #if LWIP_TCP
   int tcp_active;
 #endif
@@ -138,13 +157,225 @@ LWIP_INSTANCE_MODULE(timeouts, struct timeouts_state);
 #define next_timeout (TIMEOUTS_STATE.head)
 #define current_timeout_due_time (TIMEOUTS_STATE.due)
 #define tcpip_tcp_timer_active (TIMEOUTS_STATE.tcp_active)
+#if TCP_RACK_PRECISE_TIMERS
+#define rack_timers (TIMEOUTS_STATE.rack)
+#endif
 #else
 static struct sys_timeo *next_timeout;
 static u32_t current_timeout_due_time;
 #if LWIP_TCP
 static int tcpip_tcp_timer_active;
 #endif
+#if TCP_RACK_PRECISE_TIMERS
+static struct rack_heap rack_timers;
 #endif
+#endif
+
+enum timeout_source { TIMEOUT_NONE, TIMEOUT_LIST, TIMEOUT_RACK };
+
+/* Compare absolute times before rounding overdue entries to zero. The
+ * ordinary queue wins ties, including the periodic TCP timer. */
+static enum timeout_source
+next_deadline(u32_t *due)
+{
+  const struct sys_timeo *head = next_timeout;
+#if TCP_RACK_PRECISE_TIMERS
+  const struct rack_heap *heap = &rack_timers;
+  if (heap->root != NULL) {
+    *due = heap->root->rack_timer_due + heap->offset;
+    if (head == NULL || TIME_LESS_THAN(*due, head->time)) {
+      return TIMEOUT_RACK;
+    }
+  }
+#endif
+  if (head == NULL) {
+    return TIMEOUT_NONE;
+  }
+  *due = head->time;
+  return TIMEOUT_LIST;
+}
+
+#if TCP_RACK_PRECISE_TIMERS
+#if !NO_SYS && LWIP_TCPIP_CORE_LOCKING
+/* The TCP/IP thread can be blocked in its mailbox while another caller
+ * holds the core lock. Record the deadline it used, including no deadline. */
+static void (*rack_wakeup)(void);
+static u32_t rack_wait_until;
+static enum timeout_source rack_wait_source;
+
+void
+tcp_rack_timer_wait(void (*notify)(void))
+{
+  rack_wakeup = notify;
+  if (notify != NULL) {
+    rack_wait_source = next_deadline(&rack_wait_until);
+  }
+}
+#endif
+
+/* With the root at index 1, each bit below the leading 1 selects a child.
+ * Only insertion and removal need an index, to find the last position. */
+static struct tcp_pcb *
+rack_at(const struct rack_heap *heap, size_t index)
+{
+  struct tcp_pcb *pcb = heap->root;
+  size_t bit = 1;
+  while (bit <= index / 2) {
+    bit <<= 1;
+  }
+  while ((bit >>= 1) != 0) {
+    pcb = pcb->rack_timer_child[(index & bit) != 0];
+  }
+  return pcb;
+}
+
+static void
+rack_replace(struct rack_heap *heap, struct tcp_pcb *old, struct tcp_pcb *replacement)
+{
+  struct tcp_pcb *parent = old->rack_timer_parent;
+  if (parent == NULL) {
+    heap->root = replacement;
+  } else {
+    parent->rack_timer_child[parent->rack_timer_child[1] == old] = replacement;
+  }
+  if (replacement != NULL) {
+    replacement->rack_timer_parent = parent;
+  }
+}
+
+static void
+rack_adopt(struct tcp_pcb *to, const struct tcp_pcb *from)
+{
+  unsigned i;
+  for (i = 0; i < 2; i++) {
+    struct tcp_pcb *child = from->rack_timer_child[i];
+    to->rack_timer_child[i] = child;
+    if (child != NULL) {
+      child->rack_timer_parent = to;
+    }
+  }
+}
+
+/* Exchange places with the parent without moving or copying any PCB. */
+static void
+rack_lift(struct rack_heap *heap, struct tcp_pcb *pcb)
+{
+  struct tcp_pcb *parent = pcb->rack_timer_parent;
+  unsigned side = parent->rack_timer_child[1] == pcb;
+  struct tcp_pcb *sibling = parent->rack_timer_child[!side];
+  rack_replace(heap, parent, pcb);
+  rack_adopt(parent, pcb);
+  pcb->rack_timer_child[side] = parent;
+  parent->rack_timer_parent = pcb;
+  pcb->rack_timer_child[!side] = sibling;
+  if (sibling != NULL) {
+    sibling->rack_timer_parent = pcb;
+  }
+}
+
+static void
+rack_reorder(struct rack_heap *heap, struct tcp_pcb *pcb)
+{
+  while (pcb->rack_timer_parent != NULL &&
+         TIME_LESS_THAN(pcb->rack_timer_due, pcb->rack_timer_parent->rack_timer_due)) {
+    rack_lift(heap, pcb);
+  }
+  while (pcb->rack_timer_child[0] != NULL) {
+    struct tcp_pcb *child = pcb->rack_timer_child[0];
+    struct tcp_pcb *right = pcb->rack_timer_child[1];
+    if (right != NULL && TIME_LESS_THAN(right->rack_timer_due, child->rack_timer_due)) {
+      child = right;
+    }
+    if (!TIME_LESS_THAN(child->rack_timer_due, pcb->rack_timer_due)) {
+      break;
+    }
+    rack_lift(heap, child);
+  }
+}
+
+static int
+rack_pending(const struct rack_heap *heap, const struct tcp_pcb *pcb)
+{
+  return pcb->rack_timer_parent != NULL || pcb == heap->root;
+}
+
+/* Manual tcp_fasttmr() calls still service RACK. During scheduled TCP
+ * maintenance, a precise expiry spends its own poll budget unit. */
+int
+tcp_rack_timer_fallback(const struct tcp_pcb *pcb)
+{
+  const struct rack_heap *heap;
+  if (pcb->unacked == NULL || !tcp_rack_active(pcb)) {
+    return 0;
+  }
+  heap = &rack_timers;
+  return !heap->coarse_timer || !rack_pending(heap, pcb);
+}
+
+void
+tcp_rack_timer_cancel(struct tcp_pcb *pcb)
+{
+  struct rack_heap *heap = &rack_timers;
+  struct tcp_pcb *last;
+  LWIP_ASSERT_OWNER(pcb);
+  if (!rack_pending(heap, pcb)) {
+    return;
+  }
+  last = rack_at(heap, heap->count);
+  heap->count--;
+  rack_replace(heap, last, NULL);
+  if (pcb != last) {
+    rack_replace(heap, pcb, last);
+    rack_adopt(last, pcb);
+    rack_reorder(heap, last);
+  }
+  pcb->rack_timer_parent = NULL;
+  pcb->rack_timer_child[0] = pcb->rack_timer_child[1] = NULL;
+}
+
+void
+tcp_rack_timer_update(struct tcp_pcb *pcb)
+{
+  struct rack_heap *heap;
+  u32_t now, delay, due;
+  LWIP_ASSERT_OWNER(pcb);
+  /* SACK permission can only be negotiated during the handshake. */
+  if (!tcp_rack_active(pcb)) {
+    return;
+  }
+  if (pcb->unacked == NULL || !pcb->snd_wnd) {
+    tcp_rack_timer_cancel(pcb);
+    return;
+  }
+  now = sys_now();
+  delay = tcp_rack_next_delay(pcb, now);
+  if (delay == SYS_TIMEOUTS_SLEEPTIME_INFINITE) {
+    tcp_rack_timer_cancel(pcb);
+    return;
+  }
+  heap = &rack_timers;
+  due = now + LWIP_MIN(delay, LWIP_UINT32_MAX / 4);
+  if (!rack_pending(heap, pcb)) {
+    if (++heap->count == 1) {
+      heap->root = pcb;
+    } else {
+      struct tcp_pcb *parent = rack_at(heap, heap->count / 2);
+      pcb->rack_timer_parent = parent;
+      parent->rack_timer_child[heap->count & 1] = pcb;
+    }
+  } else if (pcb->rack_timer_due == due - heap->offset) {
+    return;
+  }
+  pcb->rack_timer_due = due - heap->offset;
+  rack_reorder(heap, pcb);
+#if !NO_SYS && LWIP_TCPIP_CORE_LOCKING
+  if (rack_wakeup != NULL && (rack_wait_source == TIMEOUT_NONE || TIME_LESS_THAN(due, rack_wait_until))) {
+    rack_wakeup();
+    rack_wakeup = NULL;
+  }
+#endif
+}
+#endif /* TCP_RACK_PRECISE_TIMERS */
 
 #if LWIP_INSTANCE_SHARED_MEMORY
 static struct sys_timeo *
@@ -190,7 +421,13 @@ tcpip_tcp_timer(void *arg)
   LWIP_UNUSED_ARG(arg);
 
   /* call TCP timer handler */
+#if TCP_RACK_PRECISE_TIMERS
+  rack_timers.coarse_timer = 1;
+#endif
   tcp_tmr();
+#if TCP_RACK_PRECISE_TIMERS
+  rack_timers.coarse_timer = 0;
+#endif
   /* timer still needed? */
   if (tcp_active_pcbs || tcp_tw_pcbs) {
     /* restart timer */
@@ -429,17 +666,19 @@ check_timeouts(unsigned *remaining)
   do {
     struct sys_timeo *tmptimeout;
     sys_timeout_handler handler;
+    enum timeout_source source;
+    u32_t due;
     void *arg;
 
     PBUF_CHECK_FREE_OOSEQ();
 
-    tmptimeout = next_timeout;
-    if (tmptimeout == NULL) {
+    source = next_deadline(&due);
+    if (source == TIMEOUT_NONE) {
       return SYS_TIMEOUTS_SLEEPTIME_INFINITE;
     }
 
-    if (TIME_LESS_THAN(now, tmptimeout->time)) {
-      u32_t ret = (u32_t)(tmptimeout->time - now);
+    if (TIME_LESS_THAN(now, due)) {
+      u32_t ret = (u32_t)(due - now);
       LWIP_ASSERT("invalid sleeptime", ret <= LWIP_MAX_TIMEOUT);
       return ret;
     }
@@ -450,7 +689,24 @@ check_timeouts(unsigned *remaining)
       }
       --*remaining;
     }
+#if TCP_RACK_PRECISE_TIMERS
+    if (source == TIMEOUT_RACK) {
+      struct tcp_pcb *pcb = rack_timers.root;
+      int retry;
+      /* No timer link or saved queue position may survive output. Update the
+       * next deadline first, then let successful sends refresh it as usual. */
+      tcp_rack_timer_cancel(pcb);
+      retry = tcp_rack_on_timer(pcb);
+      tcp_rack_timer_update(pcb);
+      if (retry) {
+        tcp_output(pcb);
+      }
+      LWIP_TCPIP_THREAD_ALIVE();
+      continue;
+    }
+#endif
     /* Timeout has expired */
+    tmptimeout = next_timeout;
     next_timeout = tmptimeout->next;
     handler = tmptimeout->h;
     arg = tmptimeout->arg;
@@ -500,6 +756,10 @@ lwip_timeouts_poll(unsigned budget)
 void
 lwip_timeouts_cleanup(void)
 {
+#if TCP_RACK_PRECISE_TIMERS
+  LWIP_ASSERT("RACK deadlines still active after TCP shutdown",
+              rack_timers.root == NULL && rack_timers.count == 0);
+#endif
   while (next_timeout != NULL) {
     struct sys_timeo *item = next_timeout;
     next_timeout = item->next;
@@ -520,12 +780,14 @@ sys_restart_timeouts(void)
   u32_t base;
   struct sys_timeo *t;
 
-  if (next_timeout == NULL) {
+  if (next_deadline(&base) == TIMEOUT_NONE) {
     return;
   }
 
   now = sys_now();
-  base = next_timeout->time;
+#if TCP_RACK_PRECISE_TIMERS
+  rack_timers.offset += now - base;
+#endif
 
   for (t = next_timeout; t != NULL; t = t->next) {
     t->time = (t->time - base) + now;
@@ -538,18 +800,18 @@ sys_restart_timeouts(void)
 u32_t
 sys_timeouts_sleeptime(void)
 {
-  u32_t now;
+  u32_t now, due;
 
   LWIP_ASSERT_CORE_LOCKED();
 
-  if (next_timeout == NULL) {
+  if (next_deadline(&due) == TIMEOUT_NONE) {
     return SYS_TIMEOUTS_SLEEPTIME_INFINITE;
   }
   now = sys_now();
-  if (TIME_LESS_THAN(next_timeout->time, now)) {
+  if (TIME_LESS_THAN(due, now)) {
     return 0;
   } else {
-    u32_t ret = (u32_t)(next_timeout->time - now);
+    u32_t ret = (u32_t)(due - now);
     LWIP_ASSERT("invalid sleeptime", ret <= LWIP_MAX_TIMEOUT);
     return ret;
   }

@@ -73,6 +73,9 @@ main(void)
   lwip_init();
 #endif
 #ifdef TEST_TCP_RECOVERY
+#if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+  test_rack_timer();
+#endif
   test_sender();
 #else
   test_ack();
@@ -87,7 +90,11 @@ main(void)
   lwip_instance_leave(instance);
   CHECK(lwip_instance_destroy(instance) == ERR_OK);
   free(storage);
-#ifndef TEST_TCP_RECOVERY
+#ifdef TEST_TCP_RECOVERY
+#if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+  test_rack_isolation();
+#endif
+#else
   test_instance();
   test_parallel();
 #if PPP_SUPPORT

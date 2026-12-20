@@ -108,6 +108,7 @@
 #include "lwip/tcp.h"
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/priv/tcp_rack.h"
+#include "lwip/priv/tcp_rack_timer.h"
 #if LWIP_MULTI_INSTANCE
 #include "lwip/sys.h"
 #endif
@@ -413,6 +414,7 @@ tcp_free(struct tcp_pcb *pcb)
 {
   LWIP_ASSERT_OWNER(pcb);
   LWIP_ASSERT("tcp_free: LISTEN", pcb->state != LISTEN);
+  tcp_rack_timer_cancel(pcb);
 #if LWIP_TCP_ACK_BATCH
   tcp_ack_batch_cancel(pcb);
 #endif
@@ -1796,8 +1798,13 @@ tcp_fasttmr_start:
       struct tcp_pcb *next;
       pcb->last_timer = tcp_timer_ctr;
 #if LWIP_TCP_RACK
-      if (tcp_rack_on_timer(pcb)) {
-        tcp_output(pcb);
+      /* Keep the coarse fallback for manual ports and blocked output.
+       * Precisely scheduled losses spend their own poll budget. */
+      if (tcp_rack_timer_fallback(pcb)) {
+        if (tcp_rack_on_timer(pcb)) {
+          tcp_output(pcb);
+        }
+        tcp_rack_timer_update(pcb);
       }
 #endif
       /* send delayed ACKs */
@@ -2459,6 +2466,11 @@ void
 tcp_pcb_purge(struct tcp_pcb *pcb)
 {
   LWIP_ERROR("tcp_pcb_purge: invalid pcb", pcb != NULL, return);
+#if LWIP_TCP_RACK
+  if (pcb->state != LISTEN) {
+    tcp_rack_timer_cancel(pcb);
+  }
+#endif
 #if LWIP_TCP_ACK_BATCH
   if (pcb->state != LISTEN) {
     tcp_ack_batch_cancel(pcb);

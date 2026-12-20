@@ -1315,11 +1315,160 @@ ack_batch_during_recovery(void)
 }
 #endif
 
+#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+static u32_t
+next_wake(void)
+{
+#if LWIP_MULTI_INSTANCE
+  return lwip_instance_next_timeout(lwip_instance_current());
+#else
+  return sys_timeouts_sleeptime();
+#endif
+}
+
+static void
+poll_one(void)
+{
+#if LWIP_MULTI_INSTANCE
+  CHECK(lwip_instance_poll(lwip_instance_current(), 1) == ERR_OK);
+#else
+  sys_check_timeouts();
+#endif
+}
+
+/* The event loop waits only for the reordering allowance, even when the
+ * next regular TCP fast timer is hundreds of milliseconds away. */
+static void
+reordering_deadline(void)
+{
+  struct fixture *f = start_with_options(true, false, 12);
+  const u32_t base = send_segments(f, 3);
+  f->outputs = 0;
+  test_advance(12);
+  sack_range(f, base, 1, 2, 3, 0);
+  CHECK(!f->outputs && next_wake() == 3);
+  test_advance(2);
+  poll_one();
+  CHECK(!f->outputs && next_wake() == 1);
+  test_advance(1);
+  CHECK(next_wake() == 0);
+#if LWIP_MULTI_INSTANCE && LWIP_TCP_ACK_BATCH
+  CHECK(tcp_ack_batch_begin() == ERR_OK);
+  CHECK(lwip_instance_poll(lwip_instance_current(), 1) == ERR_INPROGRESS);
+  CHECK(!f->outputs && next_wake() == 0);
+  CHECK(tcp_ack_batch_end() == ERR_OK);
+#endif
+  poll_one();
+  CHECK(f->outputs == 1 && data_retransmissions(f, seg_start(f, base, 1)) == 1);
+  CHECK(tcp_rack_in_recovery(f->pcb) && next_wake() != 0);
+  stop(f);
+}
+
+static void
+probe_deadline(void)
+{
+  struct fixture *f = start_with_options(true, false, 8);
+  const u32_t base = send_segments(f, 2);
+  const u32_t tail = seg_start(f, base, 1);
+  test_advance(8);
+  ack(f, tail, 0, NULL, 0);
+  f->outputs = 0;
+  CHECK(next_wake() == 16);
+  test_advance(15);
+  poll_one();
+  CHECK(!f->outputs && next_wake() == 1);
+
+  /* Refusal leaves the pending retry uncharged without a zero-delay loop. */
+  f->refuse_next_output = true;
+  test_advance(1);
+  poll_one();
+  CHECK(!f->outputs && !f->refuse_next_output && f->refused_seq == tail);
+  CHECK(!f->pcb->rack_probe_bytes && next_wake() > 0);
+  CHECK(tcp_output(f->pcb) == ERR_OK && f->outputs == 1);
+  CHECK(f->pcb->rack_probe_bytes == f->seglen && f->sent[0].seq == tail);
+  test_advance(16);
+  poll_one();
+  CHECK(f->outputs == 1);
+  stop(f);
+}
+
+static void
+cancel_probe(void)
+{
+  struct fixture *f = start_with_options(true, false, 8);
+  send_segments(f, 2);
+  f->outputs = 0;
+  test_advance(8);
+  ack(f, f->pcb->snd_nxt - f->seglen, 0, NULL, 0);
+  CHECK(next_wake() == 16);
+  struct pbuf *busy = f->pcb->unacked->p;
+  pbuf_ref(busy);
+  CHECK(tcp_rexmit_rto_prepare(f->pcb) != ERR_OK && next_wake() == 16);
+  CHECK(!pbuf_free(busy));
+  test_advance(1);
+  ack(f, f->pcb->snd_nxt, 0, NULL, 0);
+  CHECK(!f->pcb->unacked && next_wake() > 15);
+  test_advance(15);
+  poll_one();
+  CHECK(!f->outputs);
+  send_segments(f, 1);
+  CHECK(next_wake() == 16);
+  stop(f);
+  CHECK(next_wake() > 16);
+}
+
+#if LWIP_MULTI_INSTANCE
+/* Two workers can share an external tuple while keeping distinct loss
+ * deadlines. Destroying one with pending output leaves the other live. */
+void
+test_rack_isolation(void)
+{
+  struct fixture f[2];
+  void *storage[2];
+  lwip_instance_t *stacks[2];
+  u32_t tails[2];
+  const unsigned path_rtt[] = { 20, 5 };
+  for (unsigned i = 0; i < 2; ++i) {
+    storage[i] = malloc(lwip_instance_size());
+    CHECK(storage[i]);
+    stacks[i] = lwip_instance_create(storage[i], lwip_instance_size(), &f[i]);
+    CHECK(stacks[i] && lwip_instance_enter(stacks[i]) == ERR_OK);
+    open_peer(&f[i], PASSIVE, true, false, path_rtt[i]);
+    const u32_t base = send_segments(&f[i], 2);
+    tails[i] = seg_start(&f[i], base, 1);
+    test_advance(path_rtt[i]);
+    ack(&f[i], tails[i], 0, NULL, 0);
+    f[i].outputs = 0;
+    lwip_instance_leave(stacks[i]);
+  }
+  CHECK(lwip_instance_next_timeout(stacks[0]) == 30);
+  CHECK(lwip_instance_next_timeout(stacks[1]) == 10);
+  test_advance(10);
+  CHECK(lwip_instance_poll(stacks[0], 1) == ERR_OK && !f[0].outputs);
+  CHECK(lwip_instance_poll(stacks[1], 1) == ERR_OK);
+  CHECK(f[1].outputs == 1 && f[1].sent[0].seq == tails[1] && !f[0].outputs);
+  CHECK(lwip_instance_destroy(stacks[1]) == ERR_OK);
+  free(storage[1]);
+  CHECK(lwip_instance_next_timeout(stacks[0]) == 20);
+  test_advance(20);
+  CHECK(lwip_instance_poll(stacks[0], 1) == ERR_OK);
+  CHECK(f[0].outputs == 1 && f[0].sent[0].seq == tails[0]);
+  CHECK(lwip_instance_destroy(stacks[0]) == ERR_OK);
+  free(storage[0]);
+}
+#endif
+#endif /* LWIP_TIMERS && !LWIP_TIMERS_CUSTOM */
 #endif /* LWIP_TCP_RACK */
 
 void
 test_sender(void)
 {
+#if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+  /* Observe the short deadlines before the first cyclic maintenance wake. */
+  cancel_probe();
+  reordering_deadline();
+  probe_deadline();
+#endif
   negotiation();
   scoreboard();
   invalid_ranges();

@@ -53,6 +53,9 @@ function(add_sender_test name multi shared ack rack)
     target_sources(${name} PRIVATE rack.c)
     target_compile_definitions(${name} PRIVATE
         TEST_TCP_RECOVERY=1 LWIP_TCP_SACK_IN=1 LWIP_TCP_RACK=${rack} ${ARGN})
+    if(rack)
+        target_sources(${name} PRIVATE rack_timer.c)
+    endif()
     if(shared)
         target_link_libraries(${name} PRIVATE Threads::Threads)
     endif()
@@ -96,3 +99,21 @@ target_compile_features(instance_example PRIVATE c_std_11)
 target_include_directories(instance_example PRIVATE
     "${example}" "${lwip}/src/include" "${lwip}/contrib/ports/unix/port/include")
 add_test(NAME instance_example COMMAND instance_example)
+
+# The Unix mailbox fixture wraps the clock and thread entry with GNU ld.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    add_executable(rack_wakeup threaded/rack_wakeup.c ${core}
+        "${lwip}/src/api/tcpip.c"
+        "${lwip}/contrib/ports/unix/port/sys_arch.c")
+    target_compile_features(rack_wakeup PRIVATE c_std_11)
+    target_include_directories(rack_wakeup PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/threaded"
+        "${lwip}/src/include"
+        "${lwip}/contrib/ports/unix/port/include")
+    target_link_libraries(rack_wakeup PRIVATE Threads::Threads)
+    target_link_options(rack_wakeup PRIVATE
+        "LINKER:--wrap=sys_now,--wrap=sys_thread_new,--wrap=sys_arch_mbox_fetch")
+    add_test(NAME rack_wakeup_infinite COMMAND rack_wakeup)
+    add_test(NAME rack_wakeup_finite COMMAND rack_wakeup finite)
+    set_tests_properties(rack_wakeup_infinite rack_wakeup_finite PROPERTIES TIMEOUT 15)
+endif()
