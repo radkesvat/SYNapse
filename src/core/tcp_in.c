@@ -936,6 +936,10 @@ tcp_process(struct tcp_pcb *pcb)
           pcb->nrtx = 0;
         }
 
+        /* SYN-ACK bypasses tcp_receive(). Its sample must not include
+         * application idle time or local retries before the first data. */
+        pcb->rttest = 0;
+
         /* Call the user specified function to call when successfully
          * connected. */
         TCP_EVENT_CONNECTED(pcb, ERR_OK, err);

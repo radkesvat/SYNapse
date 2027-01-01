@@ -1588,14 +1588,14 @@ tcp_slowtmr_start:
         }
 
         if (pcb->rtime >= pcb->rto) {
+          const err_t prepared = tcp_rexmit_rto_prepare(pcb);
           /* Time for a retransmission. */
           LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_slowtmr: rtime %"S16_F
                                       " pcb->rto %"S16_F"\n",
                                       pcb->rtime, pcb->rto));
-          /* If prepare phase fails but we have unsent data but no unacked data,
-             still execute the backoff calculations below, as this means we somehow
-             failed to send segment. */
-          if ((tcp_rexmit_rto_prepare(pcb) == ERR_OK) || ((pcb->unacked == NULL) && (pcb->unsent != NULL))) {
+          /* A refused first handoff leaves only new data on unsent.
+           * Keep its local retries bounded without reporting network loss. */
+          if (prepared == ERR_OK || (pcb->unacked == NULL && pcb->unsent != NULL)) {
             /* Double retransmission time-out unless we are trying to
              * connect to somebody (i.e., we are in SYN_SENT). */
             if (pcb->state != SYN_SENT) {
@@ -1609,7 +1609,7 @@ tcp_slowtmr_start:
 
             /* An active controller saw the loss in RTO preparation while
              * the original segment snapshots were still available. */
-            if (!tcp_cc_active(pcb)) {
+            if (prepared == ERR_OK && !tcp_cc_active(pcb)) {
               eff_wnd = LWIP_MIN(pcb->cwnd, pcb->snd_wnd);
               pcb->ssthresh = eff_wnd >> 1;
               if (pcb->ssthresh < (tcpwnd_size_t)(pcb->mss << 1)) {
@@ -1620,7 +1620,9 @@ tcp_slowtmr_start:
             LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_slowtmr: cwnd %"TCPWNDSIZE_F
                                          " ssthresh %"TCPWNDSIZE_F"\n",
                                          pcb->cwnd, pcb->ssthresh));
-            pcb->bytes_acked = 0;
+            if (prepared == ERR_OK) {
+              pcb->bytes_acked = 0;
+            }
 
             /* The following needs to be called AFTER cwnd is set to one
                mss - STJ */

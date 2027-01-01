@@ -882,9 +882,77 @@ tail_probe(u8_t algorithm)
 }
 #endif
 
+/* Keep the interface busy until half an RTT before the slow tick that
+ * would have expired a flight timed from the first refusal. */
+static void
+refused_first_send(u8_t algorithm)
+{
+  struct connection c;
+  unsigned i, wait;
+  open_peer(&c, algorithm, 1, 0);
+  tcp_poll(c.pcb, NULL, 255);
+  queue(&c, 1);
+  CHECK(c.pcb->rto > 1 && !c.pcb->rttest);
+  wait = (unsigned)c.pcb->rto * TCP_SLOW_INTERVAL - rtt_ms / 2;
+  c.refuse = wait;
+  CHECK(tcp_output(c.pcb) == ERR_MEM);
+  for (i = 1; i <= wait; ++i) {
+    test_advance(1);
+    if (i % TCP_SLOW_INTERVAL == 0) {
+      tcp_slowtmr();
+    }
+    CHECK(tcp_pacing_poll(1) == 1);
+  }
+  CHECK(c.sent == 1 && c.pcb->cc.in_flight == c.size);
+  CHECK(c.pcb->rttest == tcp_ticks && c.pcb->rtseq == c.base);
+  test_advance(rtt_ms / 2);
+  tcp_slowtmr();
+  CHECK(c.sent == 1 && !c.pcb->cc.lost && !c.pcb->cc.in_recovery && c.pcb->rtime == 1);
+
+  /* Neither refusing nor accepting a later write can restart that flight. */
+  queue(&c, 1);
+  c.refuse = 1;
+  CHECK(tcp_output(c.pcb) == ERR_MEM && c.pcb->rtime == 1);
+  test_advance(1);
+  CHECK(tcp_pacing_poll(1) == 1 && c.sent == 2 && c.pcb->rtime == 1);
+  stop(&c);
+}
+
+/* An unpaced sender still needs a bounded retry when no application poll
+ * is due. A local timeout must not collapse its initial congestion window. */
+static void
+unpaced_local_retry(void)
+{
+  struct connection c;
+  tcpwnd_size_t cwnd;
+  s16_t rto, tick;
+  /* The active SYN must start at a nonzero tick to exercise its RTT sample. */
+  test_advance(TCP_SLOW_INTERVAL);
+  tcp_slowtmr();
+  open_peer(&c, TCP_CC_CLASSIC, 0, 0);
+  CHECK(!c.pcb->rttest);
+  tcp_poll(c.pcb, NULL, 255);
+  queue(&c, 1);
+  cwnd = c.pcb->cwnd;
+  rto = c.pcb->rto;
+  c.refuse = 2;
+  CHECK(tcp_output(c.pcb) == ERR_MEM);
+  for (tick = 0; tick < rto; ++tick) {
+    test_advance(TCP_SLOW_INTERVAL);
+    tcp_slowtmr();
+  }
+  CHECK(!c.sent && !c.refuse && c.pcb->nrtx == 1 && !(c.pcb->flags & TF_RTO));
+  CHECK(c.pcb->cwnd == cwnd);
+  CHECK(tcp_output(c.pcb) == ERR_OK && c.sent == 1);
+  CHECK(!c.pcb->nrtx && !c.pcb->rtime && c.pcb->rto == rto);
+  CHECK(c.pcb->rttest == tcp_ticks && c.pcb->rtseq == c.base);
+  stop(&c);
+}
+
 static void
 exercise(u8_t algorithm)
 {
+  refused_first_send(algorithm);
   application_supply(algorithm);
   window_reopens(algorithm);
   send_buffer_full(algorithm);
@@ -922,6 +990,7 @@ exercise(u8_t algorithm)
 void
 test_congestion(void)
 {
+  unpaced_local_retry();
   fast_recovery(TCP_CC_CLASSIC, 0);
 #if LWIP_TCP_BBR
   exercise(TCP_CC_BBR);

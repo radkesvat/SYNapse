@@ -1801,18 +1801,6 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
   }
 #endif
 
-  /* Set retransmission timer running if it is not currently enabled
-     This must be set before checking the route. */
-  if (pcb->rtime < 0) {
-    pcb->rtime = 0;
-  }
-
-  if (pcb->rttest == 0) {
-    pcb->rttest = tcp_ticks;
-    pcb->rtseq = lwip_ntohl(seg->tcphdr->seqno);
-
-    LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_output_segment: rtseq %"U32_F"\n", pcb->rtseq));
-  }
   LWIP_DEBUGF(TCP_OUTPUT_DEBUG, ("tcp_output_segment: %"U32_F":%"U32_F"\n",
                                  lwip_htonl(seg->tcphdr->seqno), lwip_htonl(seg->tcphdr->seqno) +
                                  seg->len));
@@ -1888,8 +1876,23 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
 #if LWIP_TCP_ACK_BATCH
   tcp_commit_advertisement(pcb, &advertised, err);
 #endif
-#if LWIP_TCP_PACING || LWIP_TCP_RACK
+  /* A refused first send still needs bounded local retries, including
+   * when pacing is disabled. Start a fresh timeout on the first successful
+   * handoff, without postponing an earlier outstanding segment. */
+  if (pcb->rtime < 0 || (err == ERR_OK && pcb->unacked == NULL)) {
+    pcb->rtime = 0;
+  }
   if (err == ERR_OK) {
+    if (pcb->nrtx && pcb->unacked == NULL && pcb->lastack == pcb->snd_nxt) {
+      /* No previous flight. Discard backoff from local refusals. */
+      pcb->nrtx = 0;
+      pcb->rto = (s16_t)((pcb->sa >> 3) + pcb->sv);
+    }
+    if (pcb->rttest == 0) {
+      pcb->rttest = tcp_ticks;
+      pcb->rtseq = lwip_ntohl(seg->tcphdr->seqno);
+      LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_output_segment: rtseq %" U32_F "\n", pcb->rtseq));
+    }
 #if LWIP_TCP_CC
     /* Sample the original transmission before RACK retires a probe. */
     tcp_rate_sent(pcb, seg, sent_us);
@@ -1903,7 +1906,6 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
     tcp_pacing_retry(pcb);
 #endif
   }
-#endif
 
 #if TCP_CHECKSUM_ON_COPY
   if (seg_chksum_was_swapped) {
