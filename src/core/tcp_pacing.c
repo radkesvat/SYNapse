@@ -229,17 +229,22 @@ pacing_defer(struct tcp_pcb *pcb, u64_t now, u32_t bytes)
   pacing_schedule(pcb, now + delay);
 }
 
-void
-tcp_pacing_reset(struct tcp_pcb *pcb)
+static void
+pacing_reset_credit(struct tcp_pacing *p)
 {
-  struct tcp_pacing *p = &pcb->pacing;
-  tcp_pacing_cancel(pcb);
   p->pending = 0;
   p->spent = 0;
   /* A fresh connection may send a whole packet even if the configured
    * quantum is smaller. The first eligibility check supplies that size. */
   p->credit = (u64_t)-1;
   p->stamp = tcp_now_us();
+}
+
+void
+tcp_pacing_reset(struct tcp_pcb *pcb)
+{
+  tcp_pacing_cancel(pcb);
+  pacing_reset_credit(&pcb->pacing);
 }
 
 void
@@ -251,7 +256,12 @@ tcp_pacing_set_rate(struct tcp_pcb *pcb, u64_t bytes_per_sec, u32_t quantum_byte
     return;
   }
   if (!p->rate || !bytes_per_sec) {
-    tcp_pacing_reset(pcb);
+    /* A scheduled wake with no pending credit request is a local output
+     * retry. Keep its original deadline across controller changes. */
+    if (p->pending) {
+      tcp_pacing_cancel(pcb);
+    }
+    pacing_reset_credit(p);
     p->rate = bytes_per_sec;
     p->quantum = quantum_bytes;
     return;

@@ -73,6 +73,8 @@ A successful `tcp_output()` may leave data queued until its pacing deadline. Alw
 
 If the interface refuses paced data with `ERR_MEM`, `ERR_BUF` or `ERR_WOULDBLOCK`, the sender keeps its credit and schedules another attempt in one millisecond. This also covers output triggered by ACK processing. A direct caller of `tcp_output()` still receives the error.
 
+Switching controllers before the first successful payload send preserves that retry deadline. The retransmission interval for a new flight starts when the interface accepts its first segment.
+
 The default clock extends the wrapping millisecond `sys_now()` on each stack. For finer timing, supply a fresh monotonic 64-bit microsecond clock in `lwipopts.h` or the file selected by `LWIP_HOOK_FILENAME`. Keep providing `sys_now()` for TCP's millisecond timers. A typical port declaration is
 
 ```c

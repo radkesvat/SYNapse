@@ -950,9 +950,36 @@ unpaced_local_retry(void)
 }
 
 static void
+switch_after_refusal(u8_t initial, u8_t replacement)
+{
+  struct connection c;
+  const u8_t byte = 1;
+  open_peer(&c, initial, 0, 0);
+  CHECK(tcp_write(c.pcb, &byte, 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  c.refuse = 1;
+  CHECK(tcp_output(c.pcb) == ERR_MEM && tcp_pacing_sleeptime_us() == 1000 && !c.sent);
+#ifdef TEST_CLOCK_US
+  test_advance_us(400);
+#endif
+  CHECK(tcp_set_congestion_control(c.pcb, replacement) == ERR_OK);
+  CHECK(tcp_get_congestion_control(c.pcb) == replacement);
+#ifdef TEST_CLOCK_US
+  CHECK(tcp_pacing_sleeptime_us() == 600);
+  test_advance_us(600);
+#else
+  CHECK(tcp_pacing_sleeptime_us() == 1000);
+  test_advance(1);
+#endif
+  CHECK(tcp_pacing_poll(1) == 1 && c.sent == 1 && !c.pcb->unsent && c.last_seq == c.base);
+  CHECK(tcp_pacing_sleeptime_us() == SYS_TIMEOUTS_SLEEPTIME_INFINITE_US);
+  stop(&c);
+}
+
+static void
 exercise(u8_t algorithm)
 {
   refused_first_send(algorithm);
+  switch_after_refusal(algorithm, TCP_CC_CLASSIC);
   application_supply(algorithm);
   window_reopens(algorithm);
   send_buffer_full(algorithm);
@@ -991,6 +1018,10 @@ void
 test_congestion(void)
 {
   unpaced_local_retry();
+#if LWIP_TCP_BBR && LWIP_TCP_BBR3
+  switch_after_refusal(TCP_CC_BBR, TCP_CC_BBR3);
+  switch_after_refusal(TCP_CC_BBR3, TCP_CC_BBR);
+#endif
   fast_recovery(TCP_CC_CLASSIC, 0);
 #if LWIP_TCP_BBR
   exercise(TCP_CC_BBR);
