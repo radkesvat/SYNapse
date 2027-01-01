@@ -32,6 +32,11 @@ jobs:
         UBSAN_OPTIONS: halt_on_error=1
       run: make -C contrib/ports/unix/check check
 
+    - name: Check MPU sockets and DNS with per-thread semaphores
+      run: |
+        "$CC" -fsyntax-only -Werror=incompatible-pointer-types -DLWIP_MPU_COMPATIBLE=1 \
+          -Itest/unit -Isrc/include -Icontrib/ports/unix/port/include src/api/sockets.c src/api/api_lib.c
+
     - name: Test sockets and TCP with optional BBR senders
       env:
         UBSAN_OPTIONS: halt_on_error=1
