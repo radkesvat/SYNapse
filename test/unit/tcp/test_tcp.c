@@ -884,6 +884,65 @@ START_TEST(test_tcp_rto_after_failed_fast_rexmit)
 }
 END_TEST
 
+/** The last unsent segment can precede data that is still in flight. */
+START_TEST(test_tcp_extend_after_failed_fast_rexmit)
+{
+  struct netif netif;
+  struct test_tcp_txcounters tx;
+  struct test_tcp_counters counters = { 0 };
+  struct tcp_pcb *pcb;
+  struct tcp_seg *seg;
+  netif_output_fn output;
+  u32_t base;
+  unsigned i;
+  int finish;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  output = netif.output;
+  for (finish = 0; finish < 2; ++finish) {
+    pcb = test_tcp_new_counters_pcb(&counters);
+    EXPECT_RET(pcb != NULL);
+    tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+    tcp_nagle_disable(pcb);
+    pcb->cwnd = 4 * TCP_MSS;
+    base = pcb->lastack;
+    for (i = 0; i < 32; i += 8) {
+      EXPECT(tcp_write(pcb, tx_data + i, 8, TCP_WRITE_FLAG_COPY) == ERR_OK);
+      EXPECT(tcp_output(pcb) == ERR_OK);
+    }
+    netif.output = test_tcp_output_error;
+    for (i = 0; i < 3; ++i) {
+      struct pbuf *ack = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK);
+      EXPECT_RET(ack != NULL);
+      test_tcp_input(ack, &netif);
+    }
+    EXPECT_RET(pcb->unsent && !pcb->unsent->next && pcb->unacked);
+    EXPECT(lwip_ntohl(pcb->unsent->tcphdr->seqno) == base);
+    netif.output = output;
+    if (finish) {
+      EXPECT(tcp_shutdown(pcb, 0, 1) == ERR_OK);
+    } else {
+      EXPECT(tcp_write(pcb, tx_data + 32, 8, TCP_WRITE_FLAG_COPY) == ERR_OK);
+      EXPECT(tcp_output(pcb) == ERR_OK);
+    }
+
+    /* A,B,C,D must still cover four distinct eight-byte ranges. */
+    for (seg = pcb->unacked, i = 0; i < 32; i += 8, seg = seg->next) {
+      EXPECT_RET(seg != NULL);
+      EXPECT(lwip_ntohl(seg->tcphdr->seqno) == base + i);
+      EXPECT(seg->len == 8 && !(TCPH_FLAGS(seg->tcphdr) & TCP_FIN));
+    }
+    EXPECT_RET(seg && !seg->next);
+    EXPECT(lwip_ntohl(seg->tcphdr->seqno) == base + 32);
+    EXPECT(seg->len == (finish ? 0 : 8));
+    EXPECT((TCPH_FLAGS(seg->tcphdr) & TCP_FIN) == (finish ? TCP_FIN : 0));
+    EXPECT(pcb->snd_nxt == base + (finish ? 33U : 40U));
+    tcp_abort(pcb);
+  }
+}
+END_TEST
+
 /** Provoke fast retransmission by duplicate ACKs and then recover by ACKing all sent data.
  * At the end, send more data. */
 static void test_tcp_tx_full_window_lost(u8_t zero_window_probe_from_unsent)
@@ -2401,6 +2460,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_rto_rexmit_wraparound),
     TESTFUNC(test_tcp_rto_merge_send_queues),
     TESTFUNC(test_tcp_rto_after_failed_fast_rexmit),
+    TESTFUNC(test_tcp_extend_after_failed_fast_rexmit),
     TESTFUNC(test_tcp_tx_full_window_lost_from_unacked),
     TESTFUNC(test_tcp_tx_full_window_lost_from_unsent),
     TESTFUNC(test_tcp_retx_add_to_sent),

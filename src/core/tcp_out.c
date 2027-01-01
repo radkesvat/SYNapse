@@ -374,20 +374,22 @@ tcp_write_checks(struct tcp_pcb *pcb, u16_t len)
   return ERR_OK;
 }
 
-#if LWIP_TCP_SACK_IN
-/* Keep the original boundaries of a requeued tail beyond a gap. A SACK
- * can arrive before or after a new write or FIN. Extending the segment
- * would either hide delivery of the original or mark fresh bytes as
- * delivered. The cumulative ACK head cannot be selectively acknowledged. */
+/* A failed fast retry can be the only unsent segment with later bytes
+ * still on unacked. New data and FIN always belong at the stream end.
+ * Also preserve the boundary of a retry that may be SACKed across a gap. */
 static int
 tcp_tail_can_extend(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
 {
   u32_t seq = lwip_ntohl(seg->tcphdr->seqno);
+  if (seq + TCP_TCPLEN(seg) != pcb->snd_lbb) {
+    return 0;
+  }
+#if LWIP_TCP_SACK_IN
   return TCP_SEQ_GEQ(seq, pcb->snd_nxt) || TCP_SEQ_LEQ(seq, pcb->lastack) || !tcp_sack_active(pcb);
-}
 #else
-#define tcp_tail_can_extend(pcb, seg) 1
+  return 1;
 #endif
+}
 
 /**
  * @ingroup tcp_raw
