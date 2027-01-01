@@ -56,6 +56,8 @@ With [TCP pacing](bbr.md#driving-the-pacer), use `lwip_instance_next_timeout_us(
 
 Reserve space for internal timers as well as application timers in `MEMP_NUM_SYS_TIMEOUT`. Each stack has its own timer capacity, including with shared memory. `sys_timeout_try()` returns `ERR_MEM` without registering a callback when that capacity is exhausted. Cancel with `sys_untimeout()` before releasing callback arguments. If you disable built-in timers, drive the protocol timers yourself.
 
+In a single-stack main loop, `sys_check_timeouts()` processes work due at entry. Its returned millisecond delay includes time spent in callbacks. Zero requests another turn. In a threaded build with core locking, inserting an earlier deadline wakes the TCP/IP thread, including when a new connection starts the first TCP maintenance timer.
+
 ## ACK batching
 
 Enable `LWIP_TCP_ACK_BATCH=1` with TCP. The option works independently of multiple instances. Use the [TCP raw API](../src/include/lwip/tcp.h) from the owning context. In a threaded single-stack build, run the entire burst on the TCP/IP thread or under the core lock.

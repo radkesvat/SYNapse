@@ -172,7 +172,7 @@ static struct rack_heap rack_timers;
 #endif
 #endif
 
-enum timeout_source { TIMEOUT_NONE, TIMEOUT_LIST, TIMEOUT_RACK };
+enum timeout_source { TIMEOUT_NONE, TIMEOUT_LIST, TIMEOUT_RACK, TIMEOUT_PACING };
 
 /* Compare absolute times before rounding overdue entries to zero. The
  * ordinary queue wins ties, including the periodic TCP timer. */
@@ -671,7 +671,7 @@ sys_untimeout(sys_timeout_handler handler, void *arg)
   return;
 }
 
-static u32_t
+static void
 check_timeouts(unsigned *remaining)
 {
   u32_t now;
@@ -687,7 +687,7 @@ check_timeouts(unsigned *remaining)
   now_us = tcp_now_us();
 #endif
 
-  do {
+  while (remaining == NULL || *remaining != 0) {
     struct sys_timeo *tmptimeout;
     sys_timeout_handler handler;
     enum timeout_source source;
@@ -697,33 +697,26 @@ check_timeouts(unsigned *remaining)
     PBUF_CHECK_FREE_OOSEQ();
 
     source = next_deadline(&due);
-    if (source == TIMEOUT_NONE || TIME_LESS_THAN(now, due)) {
-      u32_t ret = source == TIMEOUT_NONE ? SYS_TIMEOUTS_SLEEPTIME_INFINITE : (u32_t)(due - now);
-#if LWIP_TCP && LWIP_TCP_PACING
-      u32_t delay = tcp_pacing_delay_ms(tcp_pacing_delay(now_us));
-#endif
-      LWIP_ASSERT("invalid sleeptime", source == TIMEOUT_NONE || ret <= LWIP_MAX_TIMEOUT);
-#if LWIP_TCP && LWIP_TCP_PACING
-      /* Give already-due maintenance and recovery timers priority. Recheck
-       * after each paced output, which can change the other queues. */
-      if (delay == 0 && (remaining == NULL || *remaining != 0)) {
-        if (remaining != NULL) {
-          --*remaining;
-        }
-        tcp_pacing_run(now_us, 1);
-        continue;
-      }
-      ret = LWIP_MIN(ret, delay);
-#endif
-      return ret;
+    if (source != TIMEOUT_NONE && TIME_LESS_THAN(now, due)) {
+      source = TIMEOUT_NONE;
     }
-
+#if LWIP_TCP && LWIP_TCP_PACING
+    if (source == TIMEOUT_NONE && tcp_pacing_delay(now_us) == 0) {
+      source = TIMEOUT_PACING;
+    }
+#endif
+    if (source == TIMEOUT_NONE) {
+      return;
+    }
     if (remaining != NULL) {
-      if (*remaining == 0) {
-        return 0;
-      }
       --*remaining;
     }
+#if LWIP_TCP && LWIP_TCP_PACING
+    if (source == TIMEOUT_PACING) {
+      tcp_pacing_run(now_us, 1);
+      continue;
+    }
+#endif
 #if TCP_RACK_PRECISE_TIMERS
     if (source == TIMEOUT_RACK) {
       struct tcp_pcb *pcb = rack_timers.root;
@@ -757,9 +750,7 @@ check_timeouts(unsigned *remaining)
       handler(arg);
     }
     LWIP_TCPIP_THREAD_ALIVE();
-
-    /* Repeat until all expired timers have been called */
-  } while (1);
+  }
 }
 
 /**
@@ -770,13 +761,15 @@ check_timeouts(unsigned *remaining)
  *
  * Must be called periodically from your main loop.
  *
- * @return the time left before the next timeout is due. If no timeouts are
- * enqueued, returns 0xffffffff
+ * @return milliseconds left after running callbacks. A timeout that became
+ * due during a callback requests another turn (zero). If no timeouts are
+ * enqueued, returns 0xffffffff.
  */
 u32_t
 sys_check_timeouts(void)
 {
-  return check_timeouts(NULL);
+  check_timeouts(NULL);
+  return sys_timeouts_sleeptime();
 }
 
 #if LWIP_MULTI_INSTANCE

@@ -57,7 +57,7 @@ do_test_cyclic_timers(u32_t offset)
   fail_unless(cyclic_fired == 0);
 
   lwip_sys_now = offset + test_cyclic.interval_ms;
-  sys_check_timeouts();
+  fail_unless(sys_check_timeouts() == test_cyclic.interval_ms - HANDLER_EXECUTION_TIME);
   fail_unless(cyclic_fired == 1);
 
   fail_unless((*list_head)->time == (u32_t)(lwip_sys_now + test_cyclic.interval_ms - HANDLER_EXECUTION_TIME));
@@ -74,7 +74,7 @@ do_test_cyclic_timers(u32_t offset)
   fail_unless(cyclic_fired == 0);
 
   lwip_sys_now = offset + 2*test_cyclic.interval_ms;
-  sys_check_timeouts();
+  fail_unless(sys_check_timeouts() == test_cyclic.interval_ms);
   fail_unless(cyclic_fired == 1);
 
   fail_unless((*list_head)->time == (u32_t)(lwip_sys_now + test_cyclic.interval_ms));

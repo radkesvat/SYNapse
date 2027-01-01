@@ -186,6 +186,15 @@ notice(void *arg)
   unsigned *count = (unsigned *)arg;
   ++*count;
 }
+
+#if !LWIP_MULTI_INSTANCE
+static void
+advance_clock(void *arg)
+{
+  LWIP_UNUSED_ARG(arg);
+  test_advance(5);
+}
+#endif
 #endif
 
 static void
@@ -418,8 +427,17 @@ paced_output(void)
   o.refuse = 1;
   poll_one();
   CHECK(o.sent == 1 && !o.refuse && tcp_pacing_sleeptime_us() == 1000);
+#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM && !LWIP_MULTI_INSTANCE
+  /* The retry becomes due during an ordinary callback. Keep the dispatch
+   * cutoff fixed, but return the remaining delay as of callback completion. */
+  sys_timeout(0, advance_clock, NULL);
+  CHECK(sys_check_timeouts() == 0);
+  CHECK(o.sent == 1 && tcp_pacing_sleeptime_us() == 0);
+  poll_one();
+#else
   test_advance(1);
   poll_one();
+#endif
   CHECK(o.sent == 2 && pcb->unsent && pcb->pacing.prev);
   tcp_abort(pcb);
   CHECK(tcp_pacing_sleeptime_us() == SYS_TIMEOUTS_SLEEPTIME_INFINITE_US);
