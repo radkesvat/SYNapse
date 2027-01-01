@@ -92,6 +92,8 @@ typedef struct bridgeif_initdata_s {
 #define BRIDGEIF_INITDATA2(max_ports, max_fdb_dynamic_entries, max_fdb_static_entries, e0, e1, e2, e3, e4, e5) {{e0, e1, e2, e3, e4, e5}, max_ports, max_fdb_dynamic_entries, max_fdb_static_entries}
 
 #if !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS
+#if LWIP_NUM_NETIF_CLIENT_DATA || defined(__DOXYGEN__)
+/** Reserve one free LWIP_NUM_NETIF_CLIENT_DATA slot for the bridge ports. */
 err_t bridgeif_init(struct netif *netif);
 err_t bridgeif_add_port(struct netif *bridgeif, struct netif *portif);
 err_t bridgeif_fdb_add(struct netif *bridgeif, const struct eth_addr *addr, bridgeif_portmask_t ports);
@@ -99,8 +101,11 @@ err_t bridgeif_fdb_remove(struct netif *bridgeif, const struct eth_addr *addr);
 #if LWIP_MULTI_INSTANCE
 void bridgeif_cleanup(struct netif *netif);
 #endif
+#endif /* LWIP_NUM_NETIF_CLIENT_DATA */
 
-/* FDB interface, can be replaced by own implementation */
+/* The default FDB uses one timeout per bridge. With LWIP_TIMERS=0,
+ * supply these functions in place of bridgeif_fdb.c. */
+#if LWIP_TIMERS || LWIP_NUM_NETIF_CLIENT_DATA
 void                bridgeif_fdb_update_src(void *fdb_ptr, struct eth_addr *src_addr, u8_t port_idx);
 bridgeif_portmask_t bridgeif_fdb_get_dst_ports(void *fdb_ptr, struct eth_addr *dst_addr);
 void*               bridgeif_fdb_init(u16_t max_fdb_entries);
@@ -108,6 +113,7 @@ void*               bridgeif_fdb_init(u16_t max_fdb_entries);
 /** A custom FDB must cancel its timer and release its storage here. */
 void bridgeif_fdb_free(void *fdb_ptr);
 #endif
+#endif /* LWIP_TIMERS || LWIP_NUM_NETIF_CLIENT_DATA */
 #endif /* !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS */
 
 #if BRIDGEIF_PORT_NETIFS_OUTPUT_DIRECT

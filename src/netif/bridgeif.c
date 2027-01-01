@@ -45,6 +45,8 @@
  * the bridge selects the port(s) (and/or its netif->input function) to pass the received pbuf to.
  *
  * Usage:
+ * - reserve a free LWIP_NUM_NETIF_CLIENT_DATA slot for all bridge ports
+ * - reserve one timeout per bridge when using the default forwarding database
  * - add the port netifs just like you would when using them as dedicated netif without a bridge
  *   - only NETIF_FLAG_ETHARP/NETIF_FLAG_ETHERNET netifs are supported as bridge ports
  *   - add the bridge port netifs without IPv4 addresses (i.e. pass 'NULL, NULL, NULL')
@@ -56,10 +58,11 @@
  *   - e.g. for a bridge MAC address 00-01-02-03-04-05, 2 bridge ports, 1024 FDB entries + 16 static MAC entries:
  *     bridgeif_initdata_t mybridge_initdata = BRIDGEIF_INITDATA1(2, 1024, 16, ETH_ADDR(0, 1, 2, 3, 4, 5));
  * - add the bridge netif (with IPv4 config):
- *   struct netif bridge_netif;
+ *   struct netif bridge_netif = { 0 };
  *   netif_add(&bridge_netif, &my_ip, &my_netmask, &my_gw, &mybridge_initdata, bridgeif_init, tcpip_input);
- *   NOTE: the passed 'input' function depends on BRIDGEIF_PORT_NETIFS_OUTPUT_DIRECT setting,
- *         which controls where the forwarding is done (netif low level input context vs. tcpip_thread)
+ *   With NO_SYS=1, pass netif_input and leave BRIDGEIF_PORT_NETIFS_OUTPUT_DIRECT enabled.
+ *   BRIDGEIF_PORT_NETIFS_OUTPUT_DIRECT selects whether ports forward frames in the
+ *   driver's input context or on the TCP/IP thread.
  * - set up all ports netifs and the bridge netif
  *
  * - When adding a port netif, NETIF_FLAG_ETHARP flag will be removed from a port

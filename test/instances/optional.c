@@ -158,6 +158,7 @@ test_driver_retry(void)
 }
 #endif
 
+#if LWIP_NUM_NETIF_CLIENT_DATA
 static void
 test_bridge(int port_first, struct netif *foreign)
 {
@@ -182,6 +183,7 @@ test_bridge(int port_first, struct netif *foreign)
   netif_remove(port_first ? &bridge : &port);
   CHECK(bridge.state == NULL);
 }
+#endif
 
 static void
 queue_first_fragment(struct netif *zep)
@@ -246,8 +248,10 @@ test_optional(void)
 #if !MEMP_MEM_MALLOC
   test_driver_retry();
 #endif
+#if LWIP_NUM_NETIF_CLIENT_DATA
   test_bridge(0, &first);
   test_bridge(1, &first);
+#endif
   config.zep_netif = &first;
   CHECK(netif_add_noaddr(&zep, &config, zepif_init, lowpan6_input) == NULL);
   config.zep_netif = &second;

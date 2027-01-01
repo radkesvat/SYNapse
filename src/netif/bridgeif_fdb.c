@@ -43,6 +43,7 @@
 
 #include "netif/bridgeif.h"
 #if !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS
+#if LWIP_TIMERS
 #include "lwip/sys.h"
 #include "lwip/mem.h"
 #include "lwip/timeouts.h"
@@ -228,4 +229,7 @@ bridgeif_fdb_free(void *fdb_ptr)
 }
 #endif
 
+#elif LWIP_NUM_NETIF_CLIENT_DATA
+#error "The default bridge FDB requires LWIP_TIMERS=1. Replace bridgeif_fdb.c for manual timers."
+#endif /* LWIP_TIMERS */
 #endif /* !LWIP_MULTI_INSTANCE || LWIP_INSTANCE_EXTRA_NETIFS */
