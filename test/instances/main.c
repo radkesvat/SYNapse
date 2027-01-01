@@ -176,7 +176,7 @@ main(void)
   test_rack_timer();
 #endif
   test_sender();
-#else
+#elif !defined(TEST_SHARED_POOLS)
   test_ack();
 #if LWIP_MULTI_INSTANCE && !LWIP_INSTANCE_SHARED_MEMORY
   test_allocator();
@@ -187,6 +187,9 @@ main(void)
 #endif
 #if LWIP_MULTI_INSTANCE
   lwip_instance_leave(instance);
+#ifdef TEST_SHARED_POOLS
+  test_pools(instance);
+#endif
   CHECK(lwip_instance_destroy(instance) == ERR_OK);
   free(storage);
 #ifdef TEST_BBR_FLOW
@@ -196,7 +199,7 @@ main(void)
 #if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
   test_rack_isolation();
 #endif
-#elif !defined(TEST_TCP_CC)
+#elif !defined(TEST_TCP_CC) && !defined(TEST_SHARED_POOLS)
   test_instance();
   test_parallel();
 #if PPP_SUPPORT

@@ -150,9 +150,9 @@ stats_display_mem(struct stats_mem *mem, const char *name)
   mem = &snapshot;
 #endif
   LWIP_PLATFORM_DIAG(("\nMEM %s\n\t", name));
-  LWIP_PLATFORM_DIAG(("avail: %"MEM_SIZE_F"\n\t", mem->avail));
-  LWIP_PLATFORM_DIAG(("used: %"MEM_SIZE_F"\n\t", mem->used));
-  LWIP_PLATFORM_DIAG(("max: %"MEM_SIZE_F"\n\t", mem->max));
+  LWIP_PLATFORM_DIAG(("avail: %" MEM_STATS_SIZE_F "\n\t", mem->avail));
+  LWIP_PLATFORM_DIAG(("used: %" MEM_STATS_SIZE_F "\n\t", mem->used));
+  LWIP_PLATFORM_DIAG(("max: %" MEM_STATS_SIZE_F "\n\t", mem->max));
   LWIP_PLATFORM_DIAG(("err: %"STAT_COUNTER_F"\n", mem->err));
 }
 

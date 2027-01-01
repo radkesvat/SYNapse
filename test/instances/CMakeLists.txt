@@ -53,6 +53,13 @@ foreach(name IN ITEMS private shared)
     target_compile_definitions(${name} PRIVATE LWIP_ALTCP=1)
 endforeach()
 
+add_raw_test(shared_pools main.c 1 1 0)
+target_sources(shared_pools PRIVATE pools.c)
+target_compile_definitions(shared_pools PRIVATE
+    TEST_SHARED_POOLS=1 MEM_USE_POOLS=1 MEMP_USE_CUSTOM_POOLS=1)
+target_include_directories(shared_pools PRIVATE "${lwip}/contrib/examples/example_app")
+target_link_libraries(shared_pools PRIVATE Threads::Threads)
+
 # Sender loss recovery is independent of receiver SACK reporting and ACK batching.
 function(add_sender_test name multi shared ack rack)
     add_raw_test(${name} main.c ${multi} ${shared} ${ack})

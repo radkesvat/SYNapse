@@ -94,15 +94,25 @@ struct stats_igmp {
   STAT_COUNTER tx_report;        /* Sent reports. */
 };
 
+/* A single pooled allocation fits in mem_size_t, but the sum across
+ * all size classes can exceed 65535 bytes. */
+#if MEM_USE_POOLS && MEM_STATS
+typedef size_t mem_stats_size_t;
+#define MEM_STATS_SIZE_F SZT_F
+#else
+typedef mem_size_t mem_stats_size_t;
+#define MEM_STATS_SIZE_F MEM_SIZE_F
+#endif
+
 /** Memory stats */
 struct stats_mem {
 #if defined(LWIP_DEBUG) || LWIP_STATS_DISPLAY
   const char *name;
 #endif /* defined(LWIP_DEBUG) || LWIP_STATS_DISPLAY */
   STAT_COUNTER err;
-  mem_size_t avail;
-  mem_size_t used;
-  mem_size_t max;
+  mem_stats_size_t avail;
+  mem_stats_size_t used;
+  mem_stats_size_t max;
   STAT_COUNTER illegal;
 };
 
@@ -409,18 +419,18 @@ void stats_init(void);
 #define MEM_STATS_INC_USED(x, y)                                                                             \
   do {                                                                                                       \
     struct stats_mem *heap_stats = &LWIP_HEAP_STATS;                                                         \
-    heap_stats->x = (mem_size_t)(heap_stats->x + (y));                                                       \
+    heap_stats->x = (mem_stats_size_t)(heap_stats->x + (y));                                                 \
     if (heap_stats->max < heap_stats->x) {                                                                   \
       heap_stats->max = heap_stats->x;                                                                       \
     }                                                                                                        \
   } while (0)
-#define MEM_STATS_DEC_USED(x, y) LWIP_HEAP_STATS.x = (mem_size_t)(LWIP_HEAP_STATS.x - (y))
+#define MEM_STATS_DEC_USED(x, y) LWIP_HEAP_STATS.x = (mem_stats_size_t)(LWIP_HEAP_STATS.x - (y))
 #define MEM_STATS_DISPLAY() stats_display_mem(&LWIP_HEAP_STATS, "HEAP")
 #else
 #define MEM_STATS_AVAIL(x, y) lwip_stats.mem.x = y
 #define MEM_STATS_INC(x) STATS_INC(mem.x)
-#define MEM_STATS_INC_USED(x, y) STATS_INC_USED(mem, y, mem_size_t)
-#define MEM_STATS_DEC_USED(x, y) lwip_stats.mem.x = (mem_size_t)((lwip_stats.mem.x) - (y))
+#define MEM_STATS_INC_USED(x, y) STATS_INC_USED(mem, y, mem_stats_size_t)
+#define MEM_STATS_DEC_USED(x, y) lwip_stats.mem.x = (mem_stats_size_t)((lwip_stats.mem.x) - (y))
 #define MEM_STATS_DISPLAY() stats_display_mem(&lwip_stats.mem, "HEAP")
 #endif
 #else

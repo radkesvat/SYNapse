@@ -36,9 +36,11 @@
 #define MEM_ALIGNMENT 8
 #define MEM_SIZE 65536
 
-/* libc supplies a thread-safe heap. The common fixed pools still use
-   the port's sys_arch_protect() lock in the shared configuration. */
+/* Shared instances use libc unless the test supplies malloc pools.
+   The port's sys_arch_protect() lock protects all shared fixed pools. */
+#if !defined(MEM_USE_POOLS) || !MEM_USE_POOLS
 #define MEM_LIBC_MALLOC LWIP_INSTANCE_SHARED_MEMORY
+#endif
 #define SYS_LIGHTWEIGHT_PROT LWIP_INSTANCE_SHARED_MEMORY
 #define MEM_STATS 1
 

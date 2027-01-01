@@ -417,11 +417,11 @@ com_stat_write_mem(struct netconn *conn, struct stats_mem *elem, int i)
     netconn_write(conn, padding_10spaces, 10-slen, NETCONN_COPY);
   }
 
-  len = (u16_t)sprintf(buf, " * available %"MEM_SIZE_F NEWLINE, elem->avail);
+  len = (u16_t)sprintf(buf, " * available %" MEM_STATS_SIZE_F NEWLINE, elem->avail);
   netconn_write(conn, buf, len, NETCONN_COPY);
-  len = (u16_t)sprintf(buf, "           * used %"MEM_SIZE_F NEWLINE, elem->used);
+  len = (u16_t)sprintf(buf, "           * used %" MEM_STATS_SIZE_F NEWLINE, elem->used);
   netconn_write(conn, buf, len, NETCONN_COPY);
-  len = (u16_t)sprintf(buf, "           * high water mark %"MEM_SIZE_F NEWLINE, elem->max);
+  len = (u16_t)sprintf(buf, "           * high water mark %" MEM_STATS_SIZE_F NEWLINE, elem->max);
   netconn_write(conn, buf, len, NETCONN_COPY);
   len = (u16_t)sprintf(buf, "           * errors %"STAT_COUNTER_F NEWLINE, elem->err);
   netconn_write(conn, buf, len, NETCONN_COPY);

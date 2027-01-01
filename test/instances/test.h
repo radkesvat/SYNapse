@@ -20,6 +20,8 @@ void test_rack_isolation(void);
 void test_optional(void);
 void test_ppp(void);
 void test_allocator(void);
+struct lwip_instance;
+void test_pools(struct lwip_instance *first);
 void test_instance(void);
 void test_parallel(void);
 void test_advance(unsigned ms);
