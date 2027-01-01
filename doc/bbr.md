@@ -169,13 +169,34 @@ At 440 ms RTT, sending 10 MiB takes about 40 round trips (17.6 seconds) just to 
 
 ### Sharing a bottleneck
 
-The `bbr_both` test also runs two transfers over a simulated 2 Mbit/s link with 9 ms of propagation delay each way. It prints verified bytes per flow over 15 seconds after a five-second warmup. The FIFO depth is in 1,000-byte slots. To vary the randomized probe phases, run for example
+The `bbr_both` test runs two transfers over a simulated 2 Mbit/s link with 9 ms of propagation delay each way. It prints verified bytes per flow over 15 seconds after a five-second warmup. The FIFO depth is in 1,000-byte slots. For each pairing with classic TCP, divide the BBR flow's verified bytes by the sum of both flows' verified bytes to get its share of goodput.
+
+These are the minimum and maximum shares across seeds 1 through 32 on x86-64 Linux. GCC 11.4 and Clang 19.1 Release builds produced identical byte counts within each revision.
+
+| Revision | FIFO slots | BBRv1 vs classic | BBRv3 vs classic |
+| --- | ---: | ---: | ---: |
+| `030c4b1b` | 8 | 95.1–100% | 90.6–92.3% |
+| `1010bca8` | 8 | 95.1–100% | 86.5–92.0% |
+| `030c4b1b` | 64 | 37.9–39.9% | 36.6–36.8% |
+| `1010bca8` | 64 | 37.9–39.8% | 35.1–36.8% |
+
+At `1010bca8` with eight slots, the queue dropped every classic TCP retry against BBRv1 during the measurement interval for seeds 13 and 26. With 64 slots, classic TCP took the larger share against both controllers.
+
+To reproduce a revision's measurements, run the complete executable once per seed from that checkout.
 
 ```sh
-SYNAPSE_BBR_SEED=13 ctest --test-dir build/instances -V -R '^bbr_both$'
+for cc in gcc clang; do
+  out="build/bbr-flow-$cc"
+  cmake -S test/instances -B "$out" -DCMAKE_C_COMPILER="$cc" -DCMAKE_BUILD_TYPE=Release
+  cmake --build "$out" --target bbr_both
+  for seed in $(seq 1 32); do
+    printf '%s seed %s\n' "$cc" "$seed"
+    SYNAPSE_BBR_SEED=$seed "$out/bbr_both"
+  done
+done
 ```
 
-Each simulation starts on a millisecond tick boundary so earlier tests cannot change the alignment of the recovery clock and the microsecond pacer. With seeds 1 through 32 and an eight-slot FIFO, BBRv1 took 95.1–100% of the two flows' combined goodput against classic TCP. In two runs the queue dropped every classic TCP retry during the 15-second measurement interval. BBRv3 took 90.6–92.3% in the same comparison. With 64 slots, classic TCP took the larger share in both cases. These results depend on timer alignment, queue depth, RTT, receive and send windows, and peer behavior. Measure coexistence on your own paths before choosing a system-wide default.
+Each simulation starts on a millisecond tick boundary. The executable seeds its random number generator once, so changing earlier tests can shift later probe phases. These ranges describe the complete workload at each revision. Measure coexistence on your own paths before choosing a system-wide default.
 
 ## Algorithm references
 
