@@ -31,7 +31,7 @@
 #include "lwip/opt.h"
 
 /**
- * PPP_SUPPORT==1: Enable PPP.
+ * PPP_SUPPORT==1: Enable PPP. Link negotiation requires LWIP_TIMERS.
  */
 #ifndef PPP_SUPPORT
 #define PPP_SUPPORT                     0
@@ -80,6 +80,10 @@
 #endif
 
 #if PPP_SUPPORT
+
+#if !LWIP_TIMERS
+#error "PPP_SUPPORT requires LWIP_TIMERS=1 for link negotiation and retries"
+#endif
 
 /**
  * MEMP_NUM_PPP_PCB: the number of simultaneously active PPP
@@ -140,12 +144,16 @@
 #endif
 
 /**
- * PPP_INPROC_IRQ_SAFE==1 call pppos_input() using tcpip_callback().
+ * PPP_INPROC_IRQ_SAFE==1: Decode serial input and post completed packets
+ * to the TCP/IP thread using tcpip_try_callback(). Requires NO_SYS=0.
  *
  * Please read the "PPPoS input path" chapter in the PPP documentation about this option.
  */
 #ifndef PPP_INPROC_IRQ_SAFE
 #define PPP_INPROC_IRQ_SAFE             0
+#endif
+#if PPPOS_SUPPORT && PPP_INPROC_IRQ_SAFE && NO_SYS
+#error "PPP_INPROC_IRQ_SAFE requires NO_SYS=0. For NO_SYS=1 call pppos_input() from the main loop."
 #endif
 
 /**

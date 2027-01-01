@@ -51,6 +51,11 @@ Supported compression or miscellaneous protocols, for serial links only:
 As usual, raw API for lwIP means the lightweight API which *MUST* only be used
 for NO_SYS=1 systems or called inside lwIP core thread for NO_SYS=0 systems.
 
+Enable LWIP_TIMERS for PPP negotiation and retries. With LWIP_MULTI_INSTANCE
+also enable LWIP_INSTANCE_SHARED_MEMORY and use the owning stack's scope.
+Keep the PPP control block and netif for each link in its own driver state.
+See doc/instances.md for shared pool setup and shutdown.
+
 /*
  * Globals
  * =======
@@ -381,26 +386,19 @@ ppp_free(ppp);
 Received data on serial port should be sent to lwIP using the pppos_input()
 function or the pppos_input_tcpip() function.
 
-If NO_SYS is 1 and if PPP_INPROC_IRQ_SAFE is 0 (the default), pppos_input()
-is not IRQ safe and then *MUST* only be called inside your main loop.
+With NO_SYS=1, keep PPP_INPROC_IRQ_SAFE=0. Queue bytes from a serial
+interrupt and call pppos_input() in the main loop. With multiple instances,
+enter the link's owning stack before passing it the bytes.
 
-Whatever the NO_SYS value, if PPP_INPROC_IRQ_SAFE is 1, pppos_input() is IRQ
-safe and can be safely called from an interrupt context, using that is going
-to reduce your need of buffer if pppos_input() is called byte after byte in
-your rx serial interrupt.
+With NO_SYS=0 and PPP_INPROC_IRQ_SAFE=0, an RX task can call
+pppos_input_tcpip() to transfer data to the TCP/IP thread. Batch bytes
+to reduce mailbox traffic and pbuf allocations.
 
-if NO_SYS is 0, the thread safe way outside an interrupt context is to use
-the pppos_input_tcpip() function to pass input data to the lwIP core thread
-using the TCPIP API. This is thread safe in all cases but you should avoid
-passing data byte after byte because it uses heavy locking (mailbox) and it
-allocates pbuf, better fill them !
-
-if NO_SYS is 0 and if PPP_INPROC_IRQ_SAFE is 1, you may also use pppos_input()
-from an RX thread, however pppos_input() is not thread safe by itself. You can
-do that *BUT* you should NEVER call pppos_connect(), pppos_listen() and
-ppp_free() if pppos_input() can still be running, doing this is NOT thread safe
-at all. Using PPP_INPROC_IRQ_SAFE from an RX thread is discouraged unless you
-really know what you are doing, your move ;-)
+With NO_SYS=0 and PPP_INPROC_IRQ_SAFE=1, pppos_input() decodes bytes in
+the caller's context and posts completed packets to the TCP/IP thread
+using tcpip_try_callback(). Use interrupt context only if the port
+supports these operations there. Serialize input for each link. Stop
+input and drain queued callbacks before restarting or freeing the link.
 
 
 /*
