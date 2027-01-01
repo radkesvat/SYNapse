@@ -3,6 +3,9 @@
 #include "lwip/init.h"
 #include "lwip/instance.h"
 #include "lwip/sys.h"
+#if LWIP_TCP_PCB_NUM_EXT_ARGS
+#include "lwip/tcp.h"
+#endif
 #if LWIP_INSTANCE_SHARED_MEMORY
 #include "lwip/memp.h"
 #include "lwip/stats.h"
@@ -84,6 +87,50 @@ sys_arch_unprotect(sys_prot_t previous)
 }
 #endif
 
+#if LWIP_TCP_PCB_NUM_EXT_ARGS
+static void
+argument_destroyed(u8_t id, void *data)
+{
+  LWIP_UNUSED_ARG(id);
+  CHECK(data != NULL);
+  ++*(unsigned *)data;
+}
+
+static void
+test_listener_arguments(void)
+{
+  static const struct tcp_ext_arg_callbacks callbacks = { argument_destroyed, NULL };
+  unsigned destroyed = 0;
+  u8_t id = tcp_ext_arg_alloc_id();
+  struct tcp_pcb *pcb = tcp_new();
+  CHECK(pcb && tcp_bind(pcb, IP_ADDR_ANY, 0) == ERR_OK);
+  tcp_ext_arg_set(pcb, id, &destroyed);
+  tcp_ext_arg_set_callbacks(pcb, id, &callbacks);
+#if !MEMP_MEM_MALLOC
+  {
+    /* A failed conversion must leave the original PCB usable for retry. */
+    struct tcp_pcb *listeners[MEMP_NUM_TCP_PCB_LISTEN];
+    unsigned i;
+    err_t err;
+    for (i = 0; i < LWIP_ARRAYSIZE(listeners); ++i) {
+      struct tcp_pcb *other = tcp_new();
+      CHECK(other && tcp_bind(other, IP_ADDR_ANY, 0) == ERR_OK);
+      listeners[i] = tcp_listen(other);
+      CHECK(listeners[i] != NULL);
+    }
+    CHECK(tcp_listen_with_backlog_and_err(pcb, 1, &err) == NULL && err == ERR_MEM);
+    CHECK(destroyed == 0 && tcp_ext_arg_get(pcb, id) == &destroyed);
+    while (i) {
+      CHECK(tcp_close(listeners[--i]) == ERR_OK);
+    }
+  }
+#endif
+  pcb = tcp_listen(pcb);
+  CHECK(pcb && tcp_ext_arg_get(pcb, id) == &destroyed && destroyed == 0);
+  CHECK(tcp_close(pcb) == ERR_OK && destroyed == 1);
+}
+#endif
+
 int
 main(void)
 {
@@ -106,6 +153,9 @@ main(void)
   CHECK(instance != NULL && lwip_instance_enter(instance) == ERR_OK);
 #else
   lwip_init();
+#endif
+#if LWIP_TCP_PCB_NUM_EXT_ARGS
+  test_listener_arguments();
 #endif
 #ifdef TEST_TCP_CC
 #if LWIP_TCP_PACING

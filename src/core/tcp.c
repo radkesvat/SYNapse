@@ -1163,8 +1163,10 @@ tcp_listen_with_backlog_and_err(struct tcp_pcb *pcb, u8_t backlog, err_t *err)
     TCP_RMV(&tcp_bound_pcbs, pcb);
   }
 #if LWIP_TCP_PCB_NUM_EXT_ARGS
-  /* copy over ext_args to listening pcb  */
+  /* The listener owns the arguments now. Freeing the old PCB must not
+   * run their destroy callbacks before the listener is closed. */
   memcpy(&lpcb->ext_args, &pcb->ext_args, sizeof(pcb->ext_args));
+  memset(&pcb->ext_args, 0, sizeof(pcb->ext_args));
 #endif
   tcp_free(pcb);
 #if LWIP_CALLBACK_API

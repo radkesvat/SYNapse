@@ -46,6 +46,9 @@ add_stack_test(private       1 0 0)
 add_stack_test(private_ack   1 0 1)
 add_stack_test(shared        1 1 0)
 add_stack_test(shared_ack    1 1 1)
+foreach(name IN ITEMS singleton private shared)
+    target_compile_definitions(${name} PRIVATE LWIP_TCP_PCB_NUM_EXT_ARGS=1)
+endforeach()
 
 # Sender loss recovery is independent of receiver SACK reporting and ACK batching.
 function(add_sender_test name multi shared ack rack)
