@@ -219,8 +219,19 @@ queue_first_fragment(struct netif *zep)
 static void
 test_zep(struct netif *zep)
 {
-  struct pbuf *p;
+  ip_addr_t dest;
+  struct udp_pcb *sender = udp_new();
+  struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 1, PBUF_RAM);
   unsigned i;
+  /* A dual-stack build keeps the generic IPv4 fallback on this IPv6 link. */
+  CHECK(zep->output_ip6 == lowpan6_output);
+  CHECK(sender != NULL && p != NULL);
+  IP_ADDR4(&dest, 192, 0, 2, 9);
+  pbuf_put_at(p, 0, 0x42);
+  CHECK(udp_sendto_if(sender, p, &dest, 10001, zep) == ERR_IF);
+  CHECK(pbuf_free(p) == 1);
+  udp_remove(sender);
+
   /* Keep a caller reference to observe reassembly expiry in both modes. */
   p = queue_first_fragment(zep);
   for (i = 0; i < 2; ++i) {
