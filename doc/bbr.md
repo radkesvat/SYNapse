@@ -69,7 +69,9 @@ The terminating NUL is optional on set. `lwip_getsockopt()` returns the name wit
 
 ## Driving the pacer
 
-A successful `tcp_output()` may leave data queued until its pacing deadline. Always service timers even if every previously sent byte has been acknowledged. The pacer schedules one deadline per waiting PCB, independent of RACK, SACK negotiation and `MEMP_NUM_SYS_TIMEOUT`. Closing or purging the PCB unlinks the deadline.
+A successful `tcp_output()` may leave data queued until its pacing deadline. Always service timers even if every previously sent byte has been acknowledged. The pacer schedules one deadline per waiting PCB, independent of RACK, SACK negotiation and `MEMP_NUM_SYS_TIMEOUT`.
+
+Keep servicing stack timers during graceful close. `tcp_close()` or `tcp_shutdown(pcb, 0, 1)` can succeed while paced data and its trailing FIN still await transmission. After `tcp_close()` succeeds, the application must stop using the PCB. The stack cancels any remaining pacing deadline when it purges or frees the PCB.
 
 If the interface refuses paced data with `ERR_MEM`, `ERR_BUF` or `ERR_WOULDBLOCK`, the sender keeps its credit and schedules another attempt in one millisecond. This also covers output triggered by ACK processing. A direct caller of `tcp_output()` still receives the error.
 

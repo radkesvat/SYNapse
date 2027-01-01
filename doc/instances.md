@@ -20,7 +20,7 @@ Use `SYS_LIGHTWEIGHT_PROT=0` only if each stack, its buffers and its allocator a
 
 Build the library and every caller with the same options. The [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) source lists include `src/core/instance.c` and `src/core/tcp_rack.c`. Include both if you maintain your own list. For BBR builds, also include the [controller, sampling and pacing sources](bbr.md#build-options). Include [lwip/instance.h](../src/include/lwip/instance.h) in the driver.
 
-The threaded Netconn and socket APIs continue to use a single stack. Multiple instances require raw callbacks, owner-driven loopback, and the built-in timer implementation or `LWIP_TIMERS=0`. Keep `LWIP_NETIF_API`, `LWIP_TIMERS_CUSTOM` and `LWIP_NETIF_LOOPBACK_MULTITHREADING` disabled.
+The threaded Netconn and socket APIs continue to use a single stack. Multiple instances require raw callbacks, owner-driven loopback, and the built-in timer implementation or `LWIP_TIMERS=0`. Choose timer support to match the [optional drivers](#optional-drivers). Keep `LWIP_NETIF_API`, `LWIP_TIMERS_CUSTOM` and `LWIP_NETIF_LOOPBACK_MULTITHREADING` disabled.
 
 ## Create and select a stack
 
@@ -110,18 +110,30 @@ Owner-driven loops should recheck `lwip_instance_next_timeout()` after stack wor
 
 See the [sender implementation](../src/core/tcp_rack.c), [packet cases](../test/instances/rack.c) and [deadline queue tests](../test/instances/rack_timer.c).
 
+## Optional drivers
+
+Enable `LWIP_INSTANCE_EXTRA_NETIFS=1` and include the matching sources for the bridge or 6LoWPAN drivers. In addition to core and application timers, reserve the following resources per stack.
+
+| Driver | Requirements |
+| --- | --- |
+| Bridge | Reserve a free `LWIP_NUM_NETIF_CLIENT_DATA` slot. The default forwarding database in `bridgeif_fdb.c` requires timers and one timeout per bridge. A port with timers disabled can supply its own database. |
+| ZEP over UDP | With timers enabled, reserve one timeout shared by all ZEP interfaces. With `LWIP_TIMERS=0`, call `lowpan6_tmr()` once per `LOWPAN6_TMR_INTERVAL` on the owner. Remove ZEP interfaces before the transport interface to which they are bound. |
+| PPP | Enable timers and shared memory for the custom pools. Feed PPPoS input from the owner loop with `PPP_INPROC_IRQ_SAFE=0`. The PPP options parser, notifier and global statistics modes require a single stack. |
+
+See the [optional interface cases](../test/instances/optional.c) and [PPP lifetime tests](../test/instances/ppp.c). Review port-specific mutable globals separately.
+
 ## Memory and shutdown
 
 By default, the built-in heap and fixed pools live in the instance allocation. `lwippools.h` entries participate in those private pools. File-scope pools declared by an application with `LWIP_MEMPOOL_DECLARE` remain the application's responsibility. Keep `LWIP_ALLOW_MEM_FREE_FROM_OTHER_CONTEXT` off for private memory. A private built-in heap supplies its own backing and cannot use `LWIP_RAM_HEAP_POINTER`.
 
 To share allocation capacity, set `LWIP_INSTANCE_SHARED_MEMORY=1` and `SYS_LIGHTWEIGHT_PROT=1` with protected `MEM_USE_POOLS` or a thread-safe custom allocator such as `MEM_LIBC_MALLOC`. Provide nested, cross-worker exclusion for `sys_arch_protect()` and `sys_arch_unprotect()`. Call `lwip_instance_shared_init()` once after initializing protection and before starting workers. Portable protocol state stays private. A shared buffer may outlive an instance only if its payload and finalizer also have independent lifetimes. With statistics enabled, use `lwip_instance_shared_stats()` for shared allocator counters and protect concurrent reads.
 
-The optional bridge and 6LoWPAN drivers require `LWIP_INSTANCE_EXTRA_NETIFS=1` and the matching sources. PPP needs shared memory for its custom pools. Close and free each PPP control block before quiescing, keeping its underlying interface attached until `ppp_free()` succeeds. The PPP options parser, notifier and global statistics modes require a single stack. Review any application or third-party driver with mutable globals separately.
+If `LWIP_ALTCP=1`, keep the handle to each outermost ALTCP connection and listener. Services that create their own listeners need a stop operation that closes them. A raw PCB cleanup cannot release a stack of wrappers. When `tcp_listen()` succeeds, it transfers the raw PCB's extension arguments to the listener. Their destruction callbacks run on final release.
 
 For shutdown, follow this order.
 
-1. Stop new submissions and finish active callbacks and ACK batches. Complete graceful closes that need input or timers.
-2. Outside all scopes call `lwip_instance_quiesce(stack)`. It stops input and polling. An active scope or batch returns `ERR_INPROGRESS`. Live PPP links return `ERR_USE` and leave polling available.
+1. Stop new submissions and finish active callbacks and ACK batches. Close ALTCP connections and listeners through their outermost layer. Continue input and polling until graceful closes finish. For each PPP link, close the link, release any TCP listener, UDP or RAW PCB bound to its PPP interface and call `ppp_free()`. Keep the underlying transport attached until this succeeds. If `ppp_free()` returns `ERR_USE`, release the remaining bindings and retry.
+2. Outside all scopes call `lwip_instance_quiesce(stack)`. It stops input and polling. An active scope or batch returns `ERR_INPROGRESS`. Live ALTCP wrappers or PPP links return `ERR_USE` and leave polling available. The same checks apply to direct destruction.
 3. Enter for owner cleanup. Detach application callbacks, release unregistered PCBs and return retained private buffers. Close exact listeners and UDP or RAW PCBs before `netif_remove_checked()`. It returns `ERR_USE` if they remain, or `ERR_INPROGRESS` during a conflicting interface operation. Leave the scope.
 4. Call `lwip_instance_destroy(stack)` on its owner. Destruction releases registered protocol state and may run cleanup callbacks. Keep the driver and callback arguments alive. If private allocations remain, enter to release them, leave and retry after `ERR_INPROGRESS`. Free or reuse the caller's storage only after `ERR_OK`.
 5. With shared memory, finish all workers and release every retained buffer before `lwip_instance_shared_shutdown()`. It refuses live instances and outstanding allocations visible to enabled counters. The caller must track any resources outside those counters. Finalize allocator protection last.
