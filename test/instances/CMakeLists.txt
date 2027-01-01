@@ -146,11 +146,15 @@ target_compile_definitions(shared_ppp PRIVATE
 
 # Build the documented example with its own minimal options and no sockets.
 set(example "${lwip}/contrib/examples/instances")
-add_executable(instance_example "${example}/main.c" ${core})
-target_compile_features(instance_example PRIVATE c_std_11)
-target_include_directories(instance_example PRIVATE
-    "${example}" "${lwip}/src/include" "${lwip}/contrib/ports/unix/port/include")
-add_test(NAME instance_example COMMAND instance_example)
+foreach(name IN ITEMS instance_example instance_example_mss1460)
+    add_executable(${name} "${example}/main.c" ${core})
+    target_compile_features(${name} PRIVATE c_std_11)
+    target_include_directories(${name} PRIVATE
+        "${example}" "${lwip}/src/include" "${lwip}/contrib/ports/unix/port/include")
+    add_test(NAME ${name} COMMAND ${name})
+endforeach()
+# At MSS 1460 only three of the four segments fit in the initial window.
+target_compile_definitions(instance_example_mss1460 PRIVATE TCP_MSS=1460)
 
 # The Unix mailbox fixture wraps the clock and thread entry with GNU ld.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
