@@ -17,6 +17,9 @@ else()
   message(WARNING "Host ${CMAKE_SYSTEM_NAME} is not supported to build example_app")
 endif()
 
+# Load the version in this scope before configuring source packages.
+include(src/Filelists.cmake)
+
 # Source package generation
 set(CPACK_SOURCE_GENERATOR "ZIP")
 set(CPACK_SOURCE_PACKAGE_DESCRIPTION_SUMMARY "lwIP lightweight IP stack")
@@ -29,7 +32,6 @@ set(CPACK_SOURCE_PACKAGE_FILE_NAME "lwip-${LWIP_VERSION_MAJOR}.${LWIP_VERSION_MI
 include(CPack)
 
 # Generate docs before creating source package
-include(src/Filelists.cmake)
 if (NOT TARGET dist)
   add_custom_target(dist COMMAND ${CMAKE_MAKE_PROGRAM} package_source)
   if (TARGET lwipdocs)
