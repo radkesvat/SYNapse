@@ -94,6 +94,18 @@
 #define LWIP_TCP_OPT_LENGTH_SEGMENT(flags, pcb) LWIP_TCP_OPT_LENGTH(flags)
 #endif
 
+/* Options shared by ordinary data, ACKs and probes after negotiation. */
+static u8_t
+tcp_data_optflags(const struct tcp_pcb *pcb)
+{
+#if LWIP_TCP_TIMESTAMPS
+  return (pcb->flags & TF_TIMESTAMP) ? TF_SEG_OPTS_TS : 0;
+#else
+  LWIP_UNUSED_ARG(pcb);
+  return 0;
+#endif
+}
+
 /* Define some copy-macros for checksum-on-copy so that the code looks
    nicer by preventing too many ifdef's. */
 #if TCP_CHECKSUM_ON_COPY
@@ -488,20 +500,9 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
 #endif
   queuelen = pcb->snd_queuelen;
 
-#if LWIP_TCP_TIMESTAMPS
-  if ((pcb->flags & TF_TIMESTAMP)) {
-    /* Make sure the timestamp option is only included in data segments if we
-       agreed about it with the remote host. */
-    optflags = TF_SEG_OPTS_TS;
-    optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(TF_SEG_OPTS_TS, pcb);
-  } else
-#endif /* LWIP_TCP_TIMESTAMPS */
-  {
-    optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(0, pcb);
-  }
-  /* ensure that segments can hold their options and at least one data byte */
-  mss_local = LWIP_MAX(mss_local, (u16_t)(optlen + 1));
-
+  optflags = tcp_data_optflags(pcb);
+  optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(optflags, pcb);
+  mss_local = (u16_t)(TCP_MSS_PAYLOAD(mss_local, optlen) + optlen);
 
   /*
    * TCP segmentation is done in three phases with increasing complexity:

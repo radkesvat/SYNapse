@@ -43,7 +43,7 @@ jobs:
       run: |
         make -C contrib/ports/unix/check clean
         make -C contrib/ports/unix/check -j 4 check \
-          TESTFLAGS="-DLWIP_TCP_BBR=1 -DLWIP_TCP_BBR3=1 -DLWIP_TCP_SACK_IN=1 -DLWIP_TCP_RACK=1"
+          TESTFLAGS="-DLWIP_TCP_BBR=1 -DLWIP_TCP_BBR3=1 -DLWIP_TCP_SACK_IN=1 -DLWIP_TCP_RACK=1 -DLWIP_TCP_TIMESTAMPS=1"
 
     - name: Test stack instances, ACK batching, TCP recovery and congestion control
       run: |

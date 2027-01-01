@@ -2313,9 +2313,15 @@ END_TEST
 
 #if LWIP_TCP_TIMESTAMPS
 static const struct {
-  u16_t mss, wnd, max_payload;
+  u16_t mss, wnd, payload_mss, max_payload;
 } tcp_timestamp_send_cases[] = {
-    {11, TCP_WND, 1}, {12, TCP_WND, 1}, {13, TCP_WND, 1}, {TCP_MSS, 24, 1}, {TCP_MSS, TCP_WND, 4}};
+  { 11, TCP_WND, 1, 1 },
+  { 12, TCP_WND, 1, 1 },
+  { 13, TCP_WND, 1, 1 },
+  { 14, TCP_WND, 2, 2 },
+  { TCP_MSS, 24, TCP_MSS - 12, 1 },
+  { TCP_MSS, TCP_WND, TCP_MSS - 12, 4 },
+};
 
 /** Timestamp padding must leave room for payload at small MSS/window boundaries. */
 START_TEST(test_tcp_write_timestamp_padding)
@@ -2343,6 +2349,7 @@ START_TEST(test_tcp_write_timestamp_padding)
   if (timestamps) {
     tcp_set_flags(pcb, TF_TIMESTAMP);
   }
+  EXPECT(tcp_mss(pcb) == (timestamps ? tcp_timestamp_send_cases[case_index].payload_mss : pcb->mss));
   tcp_nagle_disable(pcb);
   sequence = pcb->snd_nxt;
   txcounters.copy_tx_packets = 1;

@@ -519,11 +519,18 @@ void             tcp_poll    (struct tcp_pcb *pcb, tcp_poll_fn poll, u8_t interv
 #define          tcp_clear_flags(pcb, clr_flags)   do { (pcb)->flags = (tcpflags_t)((pcb)->flags & (tcpflags_t)(~(clr_flags) & TCP_ALLFLAGS)); } while(0)
 #define          tcp_is_flag_set(pcb, flag)        (((pcb)->flags & (flag)) != 0)
 
+/* Keep one payload byte even when the negotiated options consume the MSS. */
+#define TCP_MSS_PAYLOAD(mss, optlen) ((u16_t)((mss) > (optlen) ? (mss) - (optlen) : 1))
+
 #if LWIP_TCP_TIMESTAMPS
-#define          tcp_mss(pcb)             (((pcb)->flags & TF_TIMESTAMP) ? ((pcb)->mss - 12)  : (pcb)->mss)
-#else /* LWIP_TCP_TIMESTAMPS */
+#define LWIP_TCP_OPT_LEN_TS_OUT 12 /* Timestamp with two NOPs for alignment. */
 /** @ingroup tcp_raw */
-#define          tcp_mss(pcb)             ((pcb)->mss)
+#define tcp_mss(pcb)                                                                                         \
+  (((pcb)->flags & TF_TIMESTAMP) ? TCP_MSS_PAYLOAD((pcb)->mss, LWIP_TCP_OPT_LEN_TS_OUT) : (pcb)->mss)
+#else /* LWIP_TCP_TIMESTAMPS */
+#define LWIP_TCP_OPT_LEN_TS_OUT 0
+/** @ingroup tcp_raw */
+#define tcp_mss(pcb) ((pcb)->mss)
 #endif /* LWIP_TCP_TIMESTAMPS */
 /** @ingroup tcp_raw */
 #define          tcp_sndbuf(pcb)          (TCPWND16((pcb)->snd_buf))

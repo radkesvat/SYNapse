@@ -290,9 +290,6 @@ struct tcp_seg {
 #define LWIP_TCP_OPT_LEN_MSS    4
 #if LWIP_TCP_TIMESTAMPS
 #define LWIP_TCP_OPT_LEN_TS     10
-#define LWIP_TCP_OPT_LEN_TS_OUT 12 /* aligned for output (includes NOP padding) */
-#else
-#define LWIP_TCP_OPT_LEN_TS_OUT 0
 #endif
 #if LWIP_WND_SCALE
 #define LWIP_TCP_OPT_LEN_WS     3
