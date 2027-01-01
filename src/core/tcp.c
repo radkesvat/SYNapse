@@ -1817,9 +1817,10 @@ tcp_fasttmr_start:
         tcp_rack_timer_update(pcb);
       }
 #endif
-      /* send delayed ACKs */
-      if (pcb->flags & TF_ACK_DELAY) {
-        LWIP_DEBUGF(TCP_DEBUG, ("tcp_fasttmr: delayed ACK\n"));
+      /* A failed piggyback can leave only TF_ACK_NOW set. Retry it on
+         the same schedule as an outstanding delayed ACK. */
+      if (pcb->flags & (TF_ACK_DELAY | TF_ACK_NOW)) {
+        LWIP_DEBUGF(TCP_DEBUG, ("tcp_fasttmr: pending ACK\n"));
         tcp_ack_now(pcb);
         /* tcp_output() clears the ACK flags when it sends the ACK. */
         tcp_output(pcb);

@@ -3,6 +3,7 @@
 #include "tcp_packet.h"
 #include "lwip/memp.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/timeouts.h"
 
 enum { link_mtu = 1420, link_mss = link_mtu - IP_HLEN - TCP_HLEN, local_port = 3210 };
 
@@ -103,6 +104,16 @@ data(struct endpoint *e, u16_t bytes)
 {
   inject(e, e->next, e->pcb->lastack, TCP_ACK, bytes);
   e->next += bytes;
+}
+
+static void
+receive_bytes(struct endpoint *e, u32_t bytes)
+{
+  while (bytes != 0) {
+    u16_t amount = (u16_t)LWIP_MIN(bytes, link_mss);
+    data(e, amount);
+    bytes -= amount;
+  }
 }
 
 static void
@@ -249,11 +260,7 @@ wide_credit(struct endpoint *e)
 #if LWIP_TCP_ACK_BATCH
   open_connection(e);
   CHECK(tcp_ack_batch_begin() == ERR_OK);
-  for (i = TCP_WND - 127; i != 0;) {
-    u16_t amount = (u16_t)LWIP_MIN(i, link_mss);
-    data(e, amount);
-    i -= amount;
-  }
+  receive_bytes(e, TCP_WND - 127);
   CHECK(tcp_ack_batch_end() == ERR_OK);
   CHECK((e->sent == 1) && (e->window == 0) && (e->received > 65535));
   CHECK(tcp_ack_batch_begin() == ERR_OK);
@@ -264,6 +271,57 @@ wide_credit(struct endpoint *e)
   tcp_abort(e->pcb);
 #endif
   e->hold_credit = 0;
+}
+
+static void
+advance_tcp_timer(void)
+{
+  test_advance(TCP_TMR_INTERVAL);
+#if !LWIP_TIMERS || LWIP_TIMERS_CUSTOM
+  tcp_fasttmr();
+#elif LWIP_MULTI_INSTANCE
+  CHECK(lwip_instance_poll(lwip_instance_current(), 64) == ERR_OK);
+#else
+  sys_check_timeouts();
+#endif
+}
+
+/* Reopening a closed window requests an immediate ACK even during a batch.
+   The interface can refuse either a pure ACK or one carrying queued data. */
+static void
+retry_window_update(struct endpoint *e, int piggyback)
+{
+  unsigned before;
+  open_connection(e);
+  tcp_poll(e->pcb, NULL, 8); /* Keep slow polling from masking a missed fast timer. */
+  e->hold_credit = 1;
+  receive_bytes(e, TCP_WND);
+  advance_tcp_timer();
+  CHECK(e->window == 0 && e->ack == e->next);
+  before = e->sent;
+#if LWIP_TCP_ACK_BATCH
+  CHECK(tcp_ack_batch_begin() == ERR_OK);
+#endif
+  if (piggyback) {
+    CHECK(tcp_write(e->pcb, "z", 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  }
+  e->refuse = 1;
+  tcp_recved32(e->pcb, e->received);
+  CHECK(e->sent == before + 1 && e->payload == piggyback);
+#if LWIP_TCP_ACK_BATCH
+  CHECK(tcp_ack_batch_end() == ERR_OK && e->sent == before + 1);
+#endif
+  advance_tcp_timer();
+  CHECK(e->sent == before + 2 && e->payload == piggyback);
+  e->refuse = 0;
+  advance_tcp_timer();
+  CHECK(e->sent == before + 3 && e->payload == piggyback);
+  CHECK((e->flags & TCP_ACK) && e->ack == e->next && e->window == (TCP_WND >> TCP_RCV_SCALE));
+  CHECK(!(e->pcb->flags & (TF_ACK_NOW | TF_ACK_DELAY)));
+  advance_tcp_timer();
+  CHECK(e->sent == before + 3);
+  e->hold_credit = 0;
+  tcp_abort(e->pcb);
 }
 
 void
@@ -311,6 +369,8 @@ test_ack(void)
   piggyback_and_retry(&e);
 #endif
   wide_credit(&e);
+  retry_window_update(&e, 0);
+  retry_window_update(&e, 1);
 #if LWIP_TCP_SACK_OUT && !MEMP_MEM_MALLOC
   sack_retention(&e);
 #endif
