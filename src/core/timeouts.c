@@ -146,6 +146,9 @@ struct timeouts_state {
 #if LWIP_TCP
   int tcp_active;
 #endif
+#if LWIP_TCP && LWIP_TCP_PACING
+  u8_t pacing_deferred;
+#endif
 #if LWIP_INSTANCE_SHARED_MEMORY
   /* A busy neighbor must never consume the space reserved for this
    * stack's cyclic timers, even when packet memory is shared. */
@@ -701,8 +704,21 @@ check_timeouts(unsigned *remaining)
       source = TIMEOUT_NONE;
     }
 #if LWIP_TCP && LWIP_TCP_PACING
-    if (source == TIMEOUT_NONE && tcp_pacing_delay(now_us) == 0) {
-      source = TIMEOUT_PACING;
+    if (source == TIMEOUT_NONE || remaining != NULL) {
+      int pace = tcp_pacing_delay(now_us) == 0;
+#if LWIP_MULTI_INSTANCE
+      if (remaining != NULL) {
+        /* Maintenance and recovery get first choice. If a callback rearms
+         * immediately, give the waiting pacer the next timer budget unit,
+         * even when that unit arrives in a later poll. */
+        struct timeouts_state *state = &TIMEOUTS_STATE;
+        state->pacing_deferred = (u8_t)(pace && source != TIMEOUT_NONE && !state->pacing_deferred);
+        pace = pace && !state->pacing_deferred;
+      }
+#endif
+      if (pace) {
+        source = TIMEOUT_PACING;
+      }
     }
 #endif
     if (source == TIMEOUT_NONE) {

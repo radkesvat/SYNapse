@@ -187,7 +187,14 @@ notice(void *arg)
   ++*count;
 }
 
-#if !LWIP_MULTI_INSTANCE
+#if LWIP_MULTI_INSTANCE
+static void
+repeat(void *arg)
+{
+  notice(arg);
+  CHECK(sys_timeout_try(0, repeat, arg) == ERR_OK);
+}
+#else
 static void
 advance_clock(void *arg)
 {
@@ -427,13 +434,28 @@ paced_output(void)
   o.refuse = 1;
   poll_one();
   CHECK(o.sent == 1 && !o.refuse && tcp_pacing_sleeptime_us() == 1000);
-#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM && !LWIP_MULTI_INSTANCE
+#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+#if LWIP_MULTI_INSTANCE
+  {
+    /* A callback that keeps the ordinary timer list ready must not starve
+     * the retry when the owner budgets just one callback per turn. */
+    unsigned fired = 0;
+    CHECK(sys_timeout_try(0, repeat, &fired) == ERR_OK);
+    test_advance(1);
+    poll_one();
+    CHECK(fired == 1 && o.sent == 1 && lwip_instance_next_timeout_us(lwip_instance_current()) == 0);
+    poll_one();
+    CHECK(fired == 1 && o.sent == 2);
+    sys_untimeout(repeat, &fired);
+  }
+#else
   /* The retry becomes due during an ordinary callback. Keep the dispatch
    * cutoff fixed, but return the remaining delay as of callback completion. */
   sys_timeout(0, advance_clock, NULL);
   CHECK(sys_check_timeouts() == 0);
   CHECK(o.sent == 1 && tcp_pacing_sleeptime_us() == 0);
   poll_one();
+#endif
 #else
   test_advance(1);
   poll_one();

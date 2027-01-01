@@ -52,7 +52,7 @@ At the deadline call `lwip_instance_poll(stack, budget)` with a positive budget.
 
 Input and polling reject recursive dispatch with `ERR_INPROGRESS`. Polling also refuses to run during an ACK batch. Use these entry points for packet and timer dispatch. Direct calls into the lower-level IP or timer functions bypass the event-loop contract.
 
-With [TCP pacing](bbr.md#driving-the-pacer), use `lwip_instance_next_timeout_us()` for microsecond deadlines. Each paced output attempt spends one poll budget unit. The millisecond API includes these deadlines and rounds positive delays up.
+With [TCP pacing](bbr.md#driving-the-pacer), use `lwip_instance_next_timeout_us()` for microsecond deadlines. Each paced output attempt spends one poll budget unit. When a regular timer or RACK deadline and a paced send are both due, the timer runs first. A still-due paced send gets the next timer opportunity, even across polls with a budget of one. The millisecond API includes these deadlines and rounds positive delays up.
 
 Reserve space for internal timers as well as application timers in `MEMP_NUM_SYS_TIMEOUT`. Each stack has its own timer capacity, including with shared memory. `sys_timeout_try()` returns `ERR_MEM` without registering a callback when that capacity is exhausted. Cancel with `sys_untimeout()` before releasing callback arguments. If you disable built-in timers, drive the protocol timers yourself.
 
