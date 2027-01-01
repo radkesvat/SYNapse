@@ -96,8 +96,10 @@ u32_t lwip_instance_next_timeout(lwip_instance_t *instance);
 u64_t lwip_instance_next_timeout_us(lwip_instance_t *instance);
 #endif
 
-/** Stop input and polling outside all scopes and batches. Free PPP links
- * first. A quiesced stack can still be entered for owner cleanup. */
+/** Stop input and polling outside all scopes and batches. Close each ALTCP
+ * connection and listener through its outermost layer and free PPP links
+ * first. Live wrappers or links return ERR_USE and leave polling available.
+ * A quiesced stack can still be entered for owner cleanup. */
 err_t lwip_instance_quiesce(lwip_instance_t *instance);
 
 /** Quiesce and release protocol state. On ERR_INPROGRESS after quiescence,

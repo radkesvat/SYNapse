@@ -123,10 +123,26 @@
 #include "lwip/altcp_tcp.h"
 #include "lwip/tcp.h"
 #include "lwip/mem.h"
+#if LWIP_MULTI_INSTANCE
+#include "lwip/priv/instance.h"
+#endif
 
 #include <string.h>
 
 extern const struct altcp_functions altcp_tcp_functions;
+
+#if LWIP_MULTI_INSTANCE
+/* Only the outer layer knows how to close a wrapped TCP PCB. Count each
+ * layer on its owner even when allocator statistics are shared or disabled. */
+LWIP_INSTANCE_MODULE(altcp, size_t);
+#define altcp_live_pcbs LWIP_INSTANCE_STATE(altcp, size_t)
+
+int
+altcp_instance_busy(void)
+{
+  return altcp_live_pcbs != 0;
+}
+#endif
 
 /**
  * For altcp layer implementations only: allocate a new struct altcp_pcb from the pool
@@ -135,9 +151,19 @@ extern const struct altcp_functions altcp_tcp_functions;
 struct altcp_pcb *
 altcp_alloc(void)
 {
-  struct altcp_pcb *ret = (struct altcp_pcb *)memp_malloc(MEMP_ALTCP_PCB);
+  struct altcp_pcb *ret;
+#if LWIP_MULTI_INSTANCE
+  LWIP_ASSERT_CORE_LOCKED();
+  if (lwip_instance_releasing()) {
+    return NULL;
+  }
+#endif
+  ret = (struct altcp_pcb *)memp_malloc(MEMP_ALTCP_PCB);
   if (ret != NULL) {
     memset(ret, 0, sizeof(struct altcp_pcb));
+#if LWIP_MULTI_INSTANCE
+    ++altcp_live_pcbs;
+#endif
   }
   return ret;
 }
@@ -152,6 +178,10 @@ altcp_free(struct altcp_pcb *conn)
     if (conn->fns && conn->fns->dealloc) {
       conn->fns->dealloc(conn);
     }
+#if LWIP_MULTI_INSTANCE
+    LWIP_ASSERT("unbalanced ALTCP release", altcp_live_pcbs > 0);
+    --altcp_live_pcbs;
+#endif
     memp_free(MEMP_ALTCP_PCB, conn);
   }
 }

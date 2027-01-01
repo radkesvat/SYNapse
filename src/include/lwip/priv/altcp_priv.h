@@ -54,6 +54,9 @@ extern "C" {
 
 struct altcp_pcb *altcp_alloc(void);
 void altcp_free(struct altcp_pcb *conn);
+#if LWIP_MULTI_INSTANCE
+int altcp_instance_busy(void);
+#endif
 
 /* Function prototypes for application layers */
 typedef void (*altcp_set_poll_fn)(struct altcp_pcb *conn, u8_t interval);

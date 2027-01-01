@@ -6,6 +6,10 @@
 #include "lwip/tcp.h"
 #include "lwip/timeouts.h"
 #include "lwip/udp.h"
+#if LWIP_ALTCP
+#include "lwip/altcp.h"
+#include "lwip/stats.h"
+#endif
 #include <string.h>
 
 struct stack {
@@ -316,11 +320,63 @@ test_bindings(struct stack *first, struct stack *second)
   lwip_instance_leave(second->instance);
 }
 
+#if LWIP_ALTCP
+static void
+test_altcp_shutdown(void)
+{
+  struct stack owner = { 0 }, other = { 0 };
+  struct altcp_pcb *listener, *client;
+  start(&owner);
+  start(&other);
+  CHECK(lwip_instance_enter(owner.instance) == ERR_OK);
+  listener = altcp_new(NULL);
+  CHECK(listener && altcp_bind(listener, IP_ADDR_ANY, 3210) == ERR_OK);
+  CHECK(altcp_listen(listener) == listener);
+  CHECK(altcp_shutdown(listener, 1, 1) == ERR_CONN);
+  client = altcp_new(NULL);
+  CHECK(client && altcp_bind(client, IP_ADDR_ANY, 0) == ERR_OK);
+  lwip_instance_leave(owner.instance);
+
+  /* Even with shared pools a live wrapper only pins its own stack. */
+  CHECK(lwip_instance_destroy(other.instance) == ERR_OK);
+  free(other.storage);
+  CHECK(lwip_instance_quiesce(owner.instance) == ERR_USE);
+  CHECK(lwip_instance_enter(owner.instance) == ERR_OK);
+  CHECK(altcp_shutdown(client, 1, 0) == ERR_OK);
+#if MEMP_STATS
+  CHECK(MEMP_STATS_GET(used, MEMP_ALTCP_PCB) == 2);
+#endif
+  /* A successful two-sided shutdown has the same lifetime as close. */
+  CHECK(altcp_shutdown(client, 1, 1) == ERR_OK);
+  lwip_instance_leave(owner.instance);
+
+  /* A failed destroy must leave the listener usable for explicit close. */
+  CHECK(lwip_instance_destroy(owner.instance) == ERR_USE && !owner.removed);
+  CHECK(lwip_instance_poll(owner.instance, 1) == ERR_OK);
+  CHECK(lwip_instance_enter(owner.instance) == ERR_OK);
+#if MEMP_STATS
+  CHECK(MEMP_STATS_GET(used, MEMP_ALTCP_PCB) == 1);
+  CHECK(MEMP_STATS_GET(used, MEMP_TCP_PCB_LISTEN) == 1);
+#endif
+  CHECK(altcp_close(listener) == ERR_OK);
+#if MEMP_STATS
+  CHECK(MEMP_STATS_GET(used, MEMP_ALTCP_PCB) == 0);
+  CHECK(MEMP_STATS_GET(used, MEMP_TCP_PCB_LISTEN) == 0);
+#endif
+  lwip_instance_leave(owner.instance);
+  CHECK(lwip_instance_destroy(owner.instance) == ERR_OK && owner.removed == 1);
+  free(owner.storage);
+}
+#endif
+
 void
 test_instance(void)
 {
   struct stack a = { 0 }, b = { 0 };
   struct pbuf *packet, *held;
+#if LWIP_ALTCP
+  test_altcp_shutdown();
+#endif
   start(&a);
   start(&b);
 #if LWIP_INSTANCE_SHARED_MEMORY

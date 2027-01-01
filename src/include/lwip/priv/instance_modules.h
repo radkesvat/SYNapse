@@ -13,6 +13,9 @@ LWIP_MODULE(pacing)
 LWIP_MODULE(ack)
 #endif
 #endif
+#if LWIP_ALTCP
+LWIP_MODULE(altcp)
+#endif
 #if LWIP_UDP
 LWIP_MODULE(udp)
 #endif

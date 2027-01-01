@@ -8,6 +8,9 @@
 
 #if LWIP_MULTI_INSTANCE
 #include "lwip/priv/instance.h"
+#if LWIP_ALTCP
+#include "lwip/priv/altcp_priv.h"
+#endif
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/priv/tcp_pacing.h"
 #include "lwip/netif.h"
@@ -430,6 +433,11 @@ lwip_instance_quiesce(lwip_instance_t *instance)
 #endif
   ) {
     err = ERR_INPROGRESS;
+#if LWIP_ALTCP
+  } else if (altcp_instance_busy()) {
+    /* A raw listener close cannot release the layers that own it. */
+    err = ERR_USE;
+#endif
 #if PPP_SUPPORT
   } else if (ppp_instance_busy()) {
     /* Closing a PPP link may still need input and timers. */
