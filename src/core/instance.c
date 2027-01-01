@@ -25,7 +25,6 @@
 #include "netif/lowpan6.h"
 #endif
 #include <string.h>
-#include <limits.h>
 
 struct lwip_instance {
   lwip_instance_t **owner;

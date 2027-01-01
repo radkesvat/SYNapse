@@ -2530,6 +2530,8 @@ nd6_restart_netif(struct netif *netif)
 #if LWIP_IPV6_SEND_ROUTER_SOLICIT
   /* Send Router Solicitation messages (see RFC 4861, ch. 6.3.7). */
   netif->rs_count = LWIP_ND6_MAX_MULTICAST_SOLICIT;
+#else
+  LWIP_UNUSED_ARG(netif);
 #endif /* LWIP_IPV6_SEND_ROUTER_SOLICIT */
 }
 

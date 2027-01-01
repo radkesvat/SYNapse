@@ -608,6 +608,10 @@ netif_add(struct netif *netif,
 static void
 netif_do_ip_addr_changed(struct netif *netif, const ip_addr_t *old_addr, const ip_addr_t *new_addr)
 {
+#if !LWIP_TCP && !LWIP_UDP && !LWIP_RAW
+  LWIP_UNUSED_ARG(old_addr);
+  LWIP_UNUSED_ARG(new_addr);
+#endif
 #if LWIP_MULTI_INSTANCE
   netif->reconciling = 1;
 #else
