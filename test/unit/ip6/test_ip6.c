@@ -446,6 +446,13 @@ static err_t direct_output(struct netif *netif, struct pbuf *p, const ip6_addr_t
   return netif->linkoutput(netif, p);
 }
 
+static err_t
+refuse_second_fragment(struct netif *netif, struct pbuf *p, const ip6_addr_t *addr)
+{
+  err_t err = direct_output(netif, p, addr);
+  return linkoutput_ctr == 2 ? ERR_IF : err;
+}
+
 START_TEST(test_ip6_frag)
 {
   ip_addr_t my_addr = IPADDR6_INIT_HOST(0x20010db8, 0x0, 0x0, 0x1);
@@ -472,6 +479,20 @@ START_TEST(test_ip6_frag)
   fail_unless(err == ERR_OK);
   fail_unless(linkoutput_ctr == 6);
   fail_unless(linkoutput_byte_ctr == (8000 + (6 * (IP6_HLEN + IP6_FRAG_HLEN))));
+  pbuf_free(data);
+
+  /* A refused fragment stops the datagram. The original pbuf chain
+   * must remain valid for the caller even when the driver fails. */
+  test_netif6.output_ip6 = refuse_second_fragment;
+  linkoutput_ctr = 0;
+  memset(&lwip_stats.ip6_frag, 0, sizeof(lwip_stats.ip6_frag));
+  data = pbuf_alloc(PBUF_IP, 4000, PBUF_RAM);
+  fail_unless(data != NULL);
+  err = ip6_output_if_src(data, ip_2_ip6(&my_addr), ip_2_ip6(&peer_addr), 15, 0, IP_PROTO_UDP, &test_netif6);
+  fail_unless(err == ERR_IF);
+  fail_unless(linkoutput_ctr == 2);
+  fail_unless(lwip_stats.ip6_frag.xmit == 1 && lwip_stats.ip6_frag.err == 1);
+  fail_unless(data->tot_len == IP6_HLEN + 4000 && data->ref == 1);
   pbuf_free(data);
 }
 END_TEST

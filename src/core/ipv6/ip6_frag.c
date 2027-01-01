@@ -791,6 +791,7 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
   u16_t fragment_offset = 0;
   u16_t last;
   u16_t poff = IP6_HLEN;
+  err_t out_err;
 
 #ifdef LWIP_HOOK_IP6_FRAG_ID
   identification = LWIP_HOOK_IP6_FRAG_ID();
@@ -848,17 +849,14 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
     ip6hdr = (struct ip6_hdr *)rambuf->payload;
     frag_hdr = (struct ip6_frag_hdr *)((u8_t*)rambuf->payload + IP6_HLEN);
 
-    /* Can just adjust p directly for needed offset. */
-    p->payload = (u8_t *)p->payload + poff;
-    p->len = (u16_t)(p->len - poff);
-    p->tot_len = (u16_t)(p->tot_len - poff);
-
+    /* Keep the caller's chain intact, including on an output error. */
     left_to_copy = cop;
     while (left_to_copy) {
       struct pbuf_custom_ref *pcr;
-      newpbuflen = (left_to_copy < p->len) ? left_to_copy : p->len;
+      newpbuflen = (u16_t)LWIP_MIN(left_to_copy, p->len - poff);
       /* Is this pbuf already empty? */
       if (!newpbuflen) {
+        poff = 0;
         p = p->next;
         continue;
       }
@@ -869,7 +867,8 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
         return ERR_MEM;
       }
       /* Mirror this pbuf, although we might not need all of it. */
-      newpbuf = pbuf_alloced_custom(PBUF_RAW, newpbuflen, PBUF_REF, &pcr->pc, p->payload, newpbuflen);
+      newpbuf = pbuf_alloced_custom(PBUF_RAW, newpbuflen, PBUF_REF, &pcr->pc, (u8_t *)p->payload + poff,
+                                    newpbuflen);
       if (newpbuf == NULL) {
         ip6_frag_free_pbuf_custom_ref(pcr);
         pbuf_free(rambuf);
@@ -886,10 +885,11 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
       pbuf_cat(rambuf, newpbuf);
       left_to_copy = (u16_t)(left_to_copy - newpbuflen);
       if (left_to_copy) {
+        poff = 0;
         p = p->next;
       }
     }
-    poff = newpbuflen;
+    poff = (u16_t)(poff + newpbuflen);
 #endif /* LWIP_NETIF_TX_SINGLE_PBUF */
 
     /* Set headers */
@@ -904,8 +904,13 @@ ip6_frag(struct pbuf *p, struct netif *netif, const ip6_addr_t *dest)
     /* No need for separate header pbuf - we allowed room for it in rambuf
      * when allocated.
      */
+    out_err = netif->output_ip6(netif, rambuf, dest);
+    if (out_err != ERR_OK) {
+      IP6_FRAG_STATS_INC(ip6_frag.err);
+      pbuf_free(rambuf);
+      return out_err;
+    }
     IP6_FRAG_STATS_INC(ip6_frag.xmit);
-    netif->output_ip6(netif, rambuf, dest);
 
     /* Unfortunately we can't reuse rambuf - the hardware may still be
      * using the buffer. Instead we free it (and the ensuing chain) and
