@@ -17,6 +17,19 @@ import subprocess
 from time import monotonic
 
 PEER = ("192.0.2.1", 9000)
+SENDER_WINDOW = 256 * 1024  # TCP_SND_BUF in test/bbr/lwipopts.h
+
+
+def transfer_timeouts(args, size):
+    """Return idle and overall time limits in seconds for each sender."""
+    rtt = 2 * args.delay_ms / 1000
+    slowest = min(args.mbps, args.step_mbps or args.mbps)
+    serialization = size * 8 / (slowest * 1e6)
+    # Even a fast link needs another RTT to free each send buffer's worth
+    # of credit. Allow time for connection setup, ramp-up and recovery.
+    windows = (size + SENDER_WINDOW - 1) // SENDER_WINDOW
+    idle = 10 + 3 * rtt
+    return idle, idle + 3 * max(serialization, windows * rtt)
 
 
 class Link:
@@ -90,14 +103,18 @@ def run(args, name, data, stack):
     # Each sender starts at the same position in the random sequence.
     rng = random.Random(args.seed)
     links = {tx: Link(args.mbps, args.queue_packets), rx: Link(args.mbps)}
-    slowest = min(args.mbps, args.step_mbps or args.mbps)
     queue = []
     sent = received = packets = payload = loss_drops = 0
     start = middle = end = stats = None
-    deadline = monotonic() + 10 + 3 * len(data) * 8 / (slowest * 1e6)
+    idle, total = transfer_timeouts(args, len(data))
+    now = monotonic()
+    idle_deadline = now + idle
+    deadline = now + total
     while stats is None:
         now = monotonic()
         if now >= deadline:
+            raise TimeoutError(f"{name} exceeded {total:.2f} s total after {received} verified bytes")
+        if now >= idle_deadline:
             raise TimeoutError(f"{name} stalled after {received} verified bytes")
         while queue and queue[0][0] <= now:
             _, dest, packet = heapq.heappop(queue)
@@ -110,7 +127,9 @@ def run(args, name, data, stack):
         if client:
             readers.append(client)
         writers = [client] if client and sent < len(data) else []
-        wake = min(deadline, queue[0][0]) if queue else deadline
+        wake = min(deadline, idle_deadline)
+        if queue:
+            wake = min(wake, queue[0][0])
         readable, writable, _ = select.select(readers, writers, [], max(0, wake - monotonic()))
         if writable:
             sent += client.send(data[sent:])
@@ -122,11 +141,15 @@ def run(args, name, data, stack):
                 if not chunk or chunk != data[received:received + len(chunk)]:
                     raise RuntimeError(f"short or corrupt stream at byte {received}")
                 received += len(chunk)
+                # Only verified progress extends the idle deadline. Retries
+                # and control traffic cannot keep a stalled stream alive.
+                verified_at = monotonic()
+                idle_deadline = verified_at + idle
                 if args.step_mbps and middle is None and received >= len(data) // 2:
-                    middle = monotonic()
+                    middle = verified_at
                     first_bytes = received
                 if received == len(data):
-                    end = monotonic()
+                    end = verified_at
                     server.sendall(b"!")  # both senders must receive this receipt
         if client in readable:
             if client.recv(1) != b"!":

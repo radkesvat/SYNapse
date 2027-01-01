@@ -150,12 +150,22 @@ Run the deterministic tests from the project root.
 ```sh
 cmake -S test/instances -B build/instances
 cmake --build build/instances
-ctest --test-dir build/instances --output-on-failure
+(cd build/instances && ctest --output-on-failure)
 ```
 
-The suite includes [sampling](../test/instances/rate.c), [pacing](../test/instances/pacing.c), [packet-level recovery](../test/instances/congestion.c), [v1](../test/instances/bbr.c) and [v3](../test/instances/bbr3.c) controller traces, and a [two-stack transfer](../test/instances/bbr_flow.c) through ProbeRTT and idle restart. The optional [Linux comparison](../test/bbr/README.md) verifies a byte stream under delay, loss and capacity changes.
+The suite includes [sampling](../test/instances/rate.c), [pacing](../test/instances/pacing.c), [packet-level recovery](../test/instances/congestion.c), [v1](../test/instances/bbr.c) and [v3](../test/instances/bbr3.c) controller traces, and a [two-stack transfer](../test/instances/bbr_flow.c) through ProbeRTT and idle restart.
 
-The transfer test compares a full send buffer with immediate replenishment one segment at a time. The latter uses `tcp_nagle_disable(pcb)` to isolate pacing. With negotiated timestamps, `tcp_mss(pcb)` is 12 bytes smaller than `pcb->mss`. The current Nagle check can hold a lone write of that size until an ACK arrives. If your application sends one segment at a time, check the effect of Nagle separately using the raw API or the `TCP_NODELAY` socket option.
+The transfer test compares a full send buffer with immediate replenishment one segment at a time. The latter uses `tcp_nagle_disable(pcb)` to isolate pacing. In this test, negotiated timestamps make `tcp_mss(pcb)` 12 bytes smaller than `pcb->mss`. The current Nagle check can hold a lone write of that size until an ACK arrives. If your application sends one segment at a time, check the effect of Nagle separately using the raw API or the `TCP_NODELAY` socket option.
+
+### Linux interoperability
+
+The optional [Linux comparison](../test/bbr/README.md) verifies a byte stream under delay, loss and capacity changes. After building its sender, exercise a path where the 256 KiB send buffer limits throughput by running
+
+```sh
+python3 test/bbr/interop.py build/bbr/bbr_sender --mib 10 --mbps 100 --delay-ms 220
+```
+
+At 440 ms RTT, sending 10 MiB takes about 40 round trips (17.6 seconds) just to cycle through the send buffer. The test accounts for both the link rate and the time it takes ACKs to free buffer space. In this example, each sender has 64.12 seconds overall and an idle timeout of 11.32 seconds. Only newly verified bytes refresh the idle timeout.
 
 ### Sharing a bottleneck
 
