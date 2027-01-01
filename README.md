@@ -58,7 +58,7 @@ The example builds in `build/contrib/ports/unix/example_app/`. Review the [netwo
 
 Already using lwIP? Point `LWIP_DIR` at this checkout and start with your existing port, network driver, and `lwipopts.h`. Rebuild and run your board tests before switching over.
 
-- **Bare metal** — Set `NO_SYS=1`, use the callback API, and call `sys_check_timeouts()` from your main loop. See the [sample loop](doc/NO_SYS_SampleCode.c).
+- **Bare metal** — Set `NO_SYS=1`, `LWIP_SOCKET=0` and `LWIP_NETCONN=0`. Use the callback API and call `sys_check_timeouts()` from your main loop when using built-in timers. See the [sample loop](doc/NO_SYS_SampleCode.c).
 - **RTOS** — Set `NO_SYS=0`, provide a `sys_arch` port, and use [Netconn](src/include/lwip/api.h) or [BSD-style sockets](src/include/lwip/sockets.h) from application tasks.
 
 For CMake projects, [BUILDING](BUILDING) shows how to link `lwipcore` and set your include paths. The [configuration reference](src/include/lwip/opt.h) lists the defaults you can override.
@@ -72,7 +72,7 @@ Both features default to off. Enable either one in `lwipopts.h` and rebuild the 
 | `LWIP_MULTI_INSTANCE=1` | With the `NO_SYS=1` callback API, create a stack per worker or alternate several on one event loop. Each owns its protocol state, interfaces, timers and, by default, memory pools. |
 | `LWIP_TCP_ACK_BATCH=1` | Call `tcp_ack_batch_begin()` and `tcp_ack_batch_end()` around one bounded receive burst. Ordinary in-order ACKs can share an output packet. Control, loss recovery and closed-window handling remain live. |
 
-Try the [two-stack example](contrib/examples/instances/main.c) on Unix. It transfers four TCP segments across an in-memory link and checks that one cumulative ACK covers them. The same build runs the [parallel worker tests](test/instances/parallel.c).
+Try the [two-stack example](contrib/examples/instances/main.c) on Unix. By default, it sends four TCP segments in one burst across an in-memory link. If the initial congestion window is smaller, the transfer takes several bursts. After each burst the sender checks that one cumulative ACK covers all bytes received so far. The same build runs the [parallel worker tests](test/instances/parallel.c).
 
 ```sh
 cmake -S test/instances -B build/instances
