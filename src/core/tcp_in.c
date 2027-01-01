@@ -1155,6 +1155,68 @@ tcp_oos_insert_segment(struct tcp_seg *cseg, struct tcp_seg *next)
 }
 #endif /* TCP_QUEUE_OOSEQ */
 
+/* A persist probe can advance the ACK into an otherwise unsent segment.
+ * Keep the TCP header and discard the credited prefix before the next
+ * probe or window split. This must work even when no new pbuf is available.
+ * Only the header pbuf can contain inline data. Later pbufs may be ROM. */
+static void
+tcp_trim_persist_ack(struct tcp_pcb *pcb)
+{
+  struct tcp_seg *seg = pcb->unsent;
+  struct pbuf *p = seg->p;
+  u16_t prefix = tcp_persist_prefix(pcb);
+  u16_t header = (u16_t)(p->tot_len - seg->len);
+  u16_t data = (u16_t)(p->len - header);
+  if (!prefix) {
+    return;
+  }
+  LWIP_ASSERT("persist header", p->ref == 1 && p->len >= header);
+
+  if (prefix < data) {
+    u8_t *start = (u8_t *)p->payload + header;
+    MEMMOVE(start, start + prefix, data - prefix);
+    p->len -= prefix;
+  } else {
+    u16_t before = pbuf_clen(p);
+    p->len = header;
+    p->next = pbuf_free_header(p->next, (u16_t)(prefix - data));
+    pcb->snd_queuelen -= (u16_t)(before - pbuf_clen(p));
+  }
+  p->tot_len -= prefix;
+  seg->len -= prefix;
+  seg->tcphdr->seqno = lwip_htonl(pcb->lastack);
+  if (seg->len == 0) {
+    /* Only the FIN remains. */
+    TCPH_UNSET_FLAG(seg->tcphdr, TCP_PSH);
+  }
+#if TCP_OVERSIZE
+  if (!seg->next) {
+    pcb->unsent_oversize = 0;
+  }
+#if TCP_OVERSIZE_DBGCHECK
+  seg->oversize_left = 0;
+#endif
+#endif
+#if TCP_CHECKSUM_ON_COPY
+  pbuf_remove_header(p, header);
+  seg->chksum = (u16_t)~inet_chksum_pbuf(p);
+  pbuf_add_header_force(p, header);
+  seg->chksum_swapped = seg->len & 1;
+  if (seg->chksum_swapped) {
+    seg->chksum = SWAP_BYTES_IN_WORD(seg->chksum);
+  }
+#endif
+#if LWIP_TCP_CC
+  if (pcb->lastack == pcb->snd_nxt) {
+    /* No part of the remainder has been transmitted. */
+    memset(&seg->rate, 0, sizeof(seg->rate));
+  } else {
+    seg->rate.credited -= LWIP_MIN(seg->rate.credited, prefix);
+  }
+#endif
+  tcp_in.recv_acked = (tcpwnd_size_t)(tcp_in.recv_acked + prefix);
+}
+
 /** Remove segments from a list if the incoming ACK acknowledges them */
 static struct tcp_seg *
 tcp_free_acked_segments(struct tcp_pcb *pcb, struct tcp_seg *seg_list, const char *dbg_list_name,
@@ -1396,6 +1458,9 @@ tcp_receive(struct tcp_pcb *pcb)
          ->unsent list after a retransmission, so these segments may
          in fact have been sent once. */
       pcb->unsent = tcp_free_acked_segments(pcb, pcb->unsent, "unsent", pcb->unacked);
+      if (pcb->persist_backoff && pcb->unsent) {
+        tcp_trim_persist_ack(pcb);
+      }
 
       /* If there's nothing left to acknowledge, stop the retransmit
          timer, otherwise reset it to start again */

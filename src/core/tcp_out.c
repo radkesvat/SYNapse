@@ -2552,6 +2552,17 @@ tcp_keepalive(struct tcp_pcb *pcb)
   return err;
 }
 
+/* A timeout can requeue a segment that was already partially acknowledged
+ * before entering persist. Credit for that prefix is still tied to the
+ * segment, but the window and the next probe begin at lastack. */
+u16_t
+tcp_persist_prefix(const struct tcp_pcb *pcb)
+{
+  const struct tcp_seg *seg = pcb->unsent;
+  u32_t seq = lwip_ntohl(seg->tcphdr->seqno);
+  return TCP_SEQ_LT(seq, pcb->lastack) ? (u16_t)LWIP_MIN(pcb->lastack - seq, seg->len) : 0;
+}
+
 /**
  * Send persist timer zero-window probes to keep a connection active
  * when a window update is lost.
@@ -2567,7 +2578,7 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
   struct pbuf *p;
   struct tcp_hdr *tcphdr;
   struct tcp_seg *seg;
-  u16_t len;
+  u16_t len, prefix;
   u8_t is_fin;
   u32_t snd_nxt;
   u8_t optflags, optlen;
@@ -2598,13 +2609,15 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
     ++pcb->persist_probe;
   }
 
-  is_fin = ((TCPH_FLAGS(seg->tcphdr) & TCP_FIN) != 0) && (seg->len == 0);
-  /* we want to send one seqno: either FIN or data (no options) */
+  prefix = tcp_persist_prefix(pcb);
+  is_fin = ((TCPH_FLAGS(seg->tcphdr) & TCP_FIN) != 0) && (seg->len == prefix);
+  /* The probe consumes one sequence number for FIN or one data byte. */
   len = is_fin ? 0 : 1;
   optflags = tcp_data_optflags(pcb);
   optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(optflags, pcb);
 
-  p = tcp_output_alloc_header(pcb, optlen, len, seg->tcphdr->seqno);
+  snd_nxt = lwip_ntohl(seg->tcphdr->seqno) + prefix + 1;
+  p = tcp_output_alloc_header(pcb, optlen, len, lwip_htonl(snd_nxt - 1));
   if (p == NULL) {
     LWIP_DEBUGF(TCP_DEBUG, ("tcp_zero_window_probe: no memory for pbuf\n"));
     return ERR_MEM;
@@ -2618,11 +2631,10 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
     /* Leave room for all TCP options, including those added by the port. */
     char *d = (char *)p->payload + TCP_HLEN + optlen;
     /* A retry may still have the IP header ahead of its TCP header. */
-    pbuf_copy_partial(seg->p, d, 1, seg->p->tot_len - seg->len);
+    pbuf_copy_partial(seg->p, d, 1, (u16_t)(seg->p->tot_len - seg->len + prefix));
   }
 
   /* The byte may be acknowledged without the window being opened. */
-  snd_nxt = lwip_ntohl(seg->tcphdr->seqno) + 1;
   err = tcp_output_control_ack(pcb, p, optflags, 0);
   if (err == ERR_OK && TCP_SEQ_LT(pcb->snd_nxt, snd_nxt)) {
     pcb->snd_nxt = snd_nxt;

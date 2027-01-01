@@ -1674,6 +1674,129 @@ START_TEST(test_tcp_zwp_timeout_link_down)
 }
 END_TEST
 
+/** Accept one probe byte, then advance a one-byte window to the end.
+ * Exercise both inline payload and a read-only pbuf chained to the header. */
+START_TEST(test_tcp_persist_partial_probe_ack)
+{
+  static const char data[] = "abcdefgh";
+  struct netif netif;
+  struct test_tcp_txcounters tx;
+  struct test_tcp_counters counters = { 0 };
+  struct tcp_pcb *pcb;
+  unsigned i, tick;
+  u32_t base;
+  int copy;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  for (copy = 0; copy <= 1; ++copy) {
+    pcb = test_tcp_new_counters_pcb(&counters);
+    EXPECT_RET(pcb != NULL);
+    tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+    pcb->snd_wnd = 0;
+    pcb->cwnd = TCP_MSS;
+    base = pcb->lastack;
+    if (copy) {
+      EXPECT(tcp_write(pcb, data, 8, TCP_WRITE_FLAG_COPY) == ERR_OK);
+    } else {
+      EXPECT(tcp_write(pcb, data, 1, 0) == ERR_OK);
+      EXPECT(tcp_write(pcb, data + 1, 7, TCP_WRITE_FLAG_COPY) == ERR_OK);
+    }
+    EXPECT(tcp_output(pcb) == ERR_OK);
+    EXPECT_RET(pcb->persist_backoff && !pcb->unacked);
+    tx.copy_tx_packets = 1;
+    for (i = 0; i < 8; ++i) {
+      struct pbuf *ack;
+      struct tcp_hdr header;
+      for (tick = 0; tick < 8 && !tx.tx_packets; ++tick) {
+        tcp_slowtmr();
+      }
+      EXPECT_RET(tx.tx_packets && !tx.tx_packets->next);
+      EXPECT(pbuf_copy_partial(tx.tx_packets, &header, TCP_HLEN, IP_HLEN) == TCP_HLEN);
+      EXPECT(lwip_ntohl(header.seqno) == base + i);
+      EXPECT(tx.tx_packets->tot_len == IP_HLEN + TCPH_HDRLEN_BYTES(&header) + 1);
+      EXPECT(pbuf_get_at(tx.tx_packets, tx.tx_packets->tot_len - 1) == data[i]);
+      pbuf_free(tx.tx_packets);
+      tx.tx_packets = NULL;
+      ack = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 1, TCP_ACK, 1);
+      EXPECT_RET(ack != NULL);
+      test_tcp_input(ack, &netif);
+      EXPECT(tcp_sndbuf(pcb) == TCP_SND_BUF - 7U + i);
+    }
+    EXPECT(!pcb->persist_backoff && !pcb->unacked && !pcb->unsent && !pcb->snd_queuelen);
+    tx.copy_tx_packets = 0;
+    tcp_abort(pcb);
+  }
+}
+END_TEST
+
+/** The window can also close after a partial ACK of ordinary payload.
+ * A timeout then moves the old segment to unsent with its prefix intact. */
+START_TEST(test_tcp_persist_requeued_prefix)
+{
+  static const char data[] = "abcdefgh";
+  struct netif netif;
+  struct test_tcp_txcounters tx;
+  struct test_tcp_counters counters = { 0 };
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  struct tcp_hdr header;
+  u32_t base;
+  unsigned i;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  base = pcb->lastack;
+  pcb->cwnd = TCP_MSS;
+  EXPECT(tcp_write(pcb, data, 8, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  EXPECT(tcp_output(pcb) == ERR_OK);
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 2, TCP_ACK, 0);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(pcb->lastack == base + 2 && !pcb->snd_wnd);
+  pcb->rtime = pcb->rto - 1;
+  tcp_slowtmr();
+  EXPECT_RET(pcb->persist_backoff && !pcb->unacked && pcb->unsent);
+
+  tx.copy_tx_packets = 1;
+  EXPECT(tcp_zero_window_probe(pcb) == ERR_OK);
+  EXPECT_RET(tx.tx_packets != NULL);
+  EXPECT(pbuf_copy_partial(tx.tx_packets, &header, TCP_HLEN, IP_HLEN) == TCP_HLEN);
+  EXPECT(lwip_ntohl(header.seqno) == base + 2);
+  EXPECT(pbuf_get_at(tx.tx_packets, tx.tx_packets->tot_len - 1) == 'c');
+  pbuf_free(tx.tx_packets);
+  tx.tx_packets = NULL;
+
+  /* The peer only updates the window. Even with the original prefix
+   * retained for credit, the retry must include the first missing byte. */
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 0, TCP_ACK, 1);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  for (i = 0; i < 6 && !pcb->unacked; ++i) {
+    tcp_slowtmr();
+  }
+  EXPECT_RET(pcb->unacked && pcb->unsent);
+  EXPECT(lwip_ntohl(pcb->unsent->tcphdr->seqno) == base + 3);
+  EXPECT_RET(tx.tx_packets && !tx.tx_packets->next);
+  EXPECT(pbuf_get_at(tx.tx_packets, tx.tx_packets->tot_len - 1) == 'c');
+  pbuf_free(tx.tx_packets);
+  tx.tx_packets = NULL;
+  tx.copy_tx_packets = 0;
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 1, TCP_ACK, 5);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  p = tcp_create_rx_segment_wnd(pcb, NULL, 0, 0, 5, TCP_ACK, TCP_WND);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(!pcb->unsent && !pcb->unacked && !pcb->snd_queuelen);
+  EXPECT(tcp_sndbuf(pcb) == TCP_SND_BUF);
+  tcp_abort(pcb);
+}
+END_TEST
+
 START_TEST(test_tcp_persist_split)
 {
   struct netif netif;
@@ -2538,6 +2661,8 @@ tcp_suite(void)
     TESTFUNC(test_tcp_zwp_timeout),
     TESTFUNC(test_tcp_zwp_timeout_link_down),
     TESTFUNC(test_tcp_persist_split),
+    TESTFUNC(test_tcp_persist_partial_probe_ack),
+    TESTFUNC(test_tcp_persist_requeued_prefix),
     TESTFUNC(test_tcp_syn_rcvd_ack_seq_window),
     TESTFUNC(test_tcp_mss_option_only_in_syn),
     TESTFUNC(test_tcp_write_after_small_window),

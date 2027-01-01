@@ -1563,9 +1563,10 @@ tcp_slowtmr_start:
               }
               /* snd_wnd not fully closed, split unsent head and fill window */
             } else {
-              /* data written before the handshake was sized before the peer's
-                 MSS was known: split off no more than one MSS of it */
-              u16_t split = (u16_t)LWIP_MIN(pcb->snd_wnd, pcb->mss);
+              /* The window starts at lastack. A requeued segment can
+               * still include a prefix acknowledged before persist. */
+              u32_t end = (u32_t)pcb->snd_wnd + tcp_persist_prefix(pcb);
+              u16_t split = (u16_t)LWIP_MIN(end, pcb->mss);
               if ((split > 0) && (tcp_split_unsent_seg(pcb, split) == ERR_OK)) {
                 if (tcp_output(pcb) == ERR_OK) {
                   /* sending will cancel persist timer, else retry with current slot */

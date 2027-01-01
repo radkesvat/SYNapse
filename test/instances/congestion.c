@@ -440,6 +440,50 @@ window_probe(u8_t algorithm, u32_t probe_acked)
 }
 
 static err_t
+credit_probe(void *arg, struct tcp_pcb *pcb, u16_t len)
+{
+  unsigned *total = arg;
+  LWIP_UNUSED_ARG(pcb);
+  *total += len;
+  return ERR_OK;
+}
+
+/* ACK a single persist byte and open only one byte of space. The head
+ * of the next split must contain new data, including after a second
+ * accepted probe while the advertised window is still closed. */
+static void
+one_byte_window(u8_t algorithm)
+{
+  struct connection c;
+  static const char message[] = "abcdef";
+  unsigned i, tick, credit = 0;
+  open_peer(&c, algorithm, 0, 0);
+  tcp_arg(c.pcb, &credit);
+  tcp_sent(c.pcb, credit_probe);
+  c.window = 0;
+  input(&c, TCP_ACK, c.base, 0, 0);
+  CHECK(tcp_write(c.pcb, message, sizeof(message) - 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  flush(&c);
+  for (i = 0; i < sizeof(message) - 1; ++i) {
+    for (tick = 0; tick < 16 && c.sent == i; ++tick) {
+      test_advance(TCP_SLOW_INTERVAL);
+      tcp_slowtmr();
+    }
+    CHECK(c.sent == i + 1U && c.last_seq == c.base + i);
+    test_advance(rtt_ms);
+    c.window = i ? 1 : 0;
+    input(&c, TCP_ACK, c.base + i + 1U, 0, 0);
+    CHECK(credit == i + 1U);
+    if (algorithm != TCP_CC_CLASSIC) {
+      CHECK(c.pcb->cc.delivered == credit && !c.pcb->cc.lost);
+    }
+  }
+  CHECK(!c.pcb->unsent && !c.pcb->unacked && !c.pcb->persist_backoff && !c.pcb->cc.in_flight);
+  CHECK(tcp_sndbuf(c.pcb) == TCP_SND_BUF);
+  stop(&c);
+}
+
+static err_t
 refill_after_probe(void *arg, struct tcp_pcb *pcb, u16_t len)
 {
   const u8_t byte = 2;
@@ -1090,6 +1134,7 @@ exercise(u8_t algorithm)
   fast_recovery(algorithm, 0);
   window_probe(algorithm, 1);
   window_probe(algorithm, 0);
+  one_byte_window(algorithm);
   last_probe_byte(algorithm);
   ack_before_pacing_timer(algorithm);
   timeout_recovery(algorithm, 0);
@@ -1124,6 +1169,7 @@ test_congestion(void)
   switch_after_refusal(TCP_CC_BBR3, TCP_CC_BBR);
 #endif
   fast_recovery(TCP_CC_CLASSIC, 0);
+  one_byte_window(TCP_CC_CLASSIC);
 #if LWIP_TCP_BBR
   exercise(TCP_CC_BBR);
 #endif
