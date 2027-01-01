@@ -106,7 +106,12 @@
 #define LWIP_INSTANCE_SHARED_MEMORY 0
 #endif
 
-/** Include the optional bridge and 6LoWPAN drivers in multi-instance builds. */
+/**
+ * Include the optional bridge and 6LoWPAN drivers in multi-instance builds.
+ * The bridge needs a free LWIP_NUM_NETIF_CLIENT_DATA slot. Its built-in
+ * forwarding database requires LWIP_TIMERS. With LWIP_TIMERS=0, ports
+ * using ZEP must call lowpan6_tmr() once per LOWPAN6_TMR_INTERVAL.
+ */
 #if !defined LWIP_INSTANCE_EXTRA_NETIFS || defined __DOXYGEN__
 #define LWIP_INSTANCE_EXTRA_NETIFS 0
 #endif
@@ -557,15 +562,16 @@ void lwip_instance_assert_current(void);
 #endif
 
 /**
- * The number of sys timeouts used by the core stack (not apps)
- * The default number of timeouts is calculated here for all enabled modules.
+ * The core timeout count assumes that module switches are either 0 or 1.
  */
 #define LWIP_NUM_SYS_TIMEOUT_INTERNAL   (LWIP_TCP + IP_REASSEMBLY + LWIP_ARP + (2*LWIP_DHCP) + LWIP_ACD + LWIP_IGMP + LWIP_DNS + PPP_NUM_TIMEOUTS + (LWIP_IPV6 * (1 + LWIP_IPV6_REASS + LWIP_IPV6_MLD + LWIP_IPV6_DHCP6)))
 
 /**
- * MEMP_NUM_SYS_TIMEOUT: the number of simultaneously active timeouts.
- * The default number of timeouts is calculated here for all enabled modules.
- * The formula expects settings to be either '0' or '1'.
+ * MEMP_NUM_SYS_TIMEOUT sets the number of simultaneously active timeouts.
+ * The default already includes PPP_NUM_TIMEOUTS for the configured number
+ * of PPP connections (MEMP_NUM_PPP_PCB). Count these slots only once.
+ * Add slots for application timeouts, one per built-in bridge forwarding
+ * database and one shared by all active ZEP interfaces on the stack.
  */
 #if !defined MEMP_NUM_SYS_TIMEOUT || defined __DOXYGEN__
 #define MEMP_NUM_SYS_TIMEOUT            LWIP_NUM_SYS_TIMEOUT_INTERNAL

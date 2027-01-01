@@ -121,13 +121,19 @@ target_compile_definitions(custom_slot PRIVATE TEST_CUSTOM_SLOT=1 LWIP_TIMERS=0)
 
 add_stack_test(optional      1 0 1)
 target_compile_definitions(optional PRIVATE LWIP_INSTANCE_EXTRA_NETIFS=1)
-target_sources(optional PRIVATE optional.c
+add_raw_test(optional_manual main.c 1 0 1)
+target_compile_definitions(optional_manual PRIVATE
+    LWIP_INSTANCE_EXTRA_NETIFS=1 LWIP_TIMERS=0 LWIP_NUM_NETIF_CLIENT_DATA=0)
+target_sources(optional_manual PRIVATE ack.c allocator.c)
+set(optional_sources optional.c
     "${lwip}/src/netif/bridgeif.c"
     "${lwip}/src/netif/bridgeif_fdb.c"
     "${lwip}/src/netif/lowpan6.c"
     "${lwip}/src/netif/lowpan6_common.c"
     "${lwip}/src/netif/lowpan6_ble.c"
     "${lwip}/src/netif/zepif.c")
+target_sources(optional PRIVATE ${optional_sources})
+target_sources(optional_manual PRIVATE ${optional_sources})
 
 add_stack_test(shared_ppp    1 1 1)
 file(GLOB ppp CONFIGURE_DEPENDS

@@ -64,7 +64,9 @@ extern unsigned current_worker;
 #endif
 
 #if defined(LWIP_INSTANCE_EXTRA_NETIFS) && LWIP_INSTANCE_EXTRA_NETIFS
+#ifndef LWIP_NUM_NETIF_CLIENT_DATA
 #define LWIP_NUM_NETIF_CLIENT_DATA 2
+#endif
 #define LWIP_IGMP 1
 #define LWIP_DHCP 1
 #define LWIP_AUTOIP 1

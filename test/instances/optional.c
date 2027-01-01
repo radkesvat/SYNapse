@@ -129,7 +129,7 @@ test_nd6_queue(struct netif *netif)
 }
 #endif
 
-#if !MEMP_MEM_MALLOC
+#if LWIP_TIMERS && !MEMP_MEM_MALLOC
 static void
 unused_timeout(void *arg)
 {
@@ -140,7 +140,8 @@ unused_timeout(void *arg)
 static void
 test_driver_retry(void)
 {
-  struct netif zep = { 0 };
+  struct netif zep = { 0 }, second = { 0 };
+  struct zepif_init config = { 0 };
   unsigned count = 0;
   err_t err;
   while ((err = sys_timeout_try(1000, unused_timeout, NULL)) == ERR_OK) {
@@ -151,6 +152,16 @@ test_driver_retry(void)
    * Both drivers are added normally below once timer slots are available. */
   CHECK(bridgeif_fdb_init(1) == NULL);
   CHECK(netif_add_noaddr(&zep, NULL, zepif_init, lowpan6_input) == NULL);
+  /* With one free slot, two ZEP interfaces share the timer. Only the
+   * last removal returns that slot to the owner. */
+  sys_untimeout(unused_timeout, NULL);
+  CHECK(netif_add_noaddr(&zep, NULL, zepif_init, lowpan6_input) == &zep);
+  config.zep_src_udp_port = ZEPIF_DEFAULT_UDP_PORT + 1;
+  CHECK(netif_add_noaddr(&second, &config, zepif_init, lowpan6_input) == &second);
+  CHECK(netif_remove_checked(&zep) == ERR_OK);
+  CHECK(sys_timeout_try(1000, unused_timeout, NULL) == ERR_MEM);
+  CHECK(netif_remove_checked(&second) == ERR_OK);
+  CHECK(sys_timeout_try(1000, unused_timeout, NULL) == ERR_OK);
   while (count > 0) {
     sys_untimeout(unused_timeout, NULL);
     count--;
@@ -185,7 +196,7 @@ test_bridge(int port_first, struct netif *foreign)
 }
 #endif
 
-static void
+static struct pbuf *
 queue_first_fragment(struct netif *zep)
 {
   /* IEEE 802.15.4 short addresses, FRAG1, then uncompressed IPv6.
@@ -201,7 +212,27 @@ queue_first_fragment(struct netif *zep)
   CHECK(pbuf_take_at(p, &header, IP6_HLEN, sizeof(prefix)) == ERR_OK);
   pbuf_ref(p);
   CHECK(lwip_instance_input(lwip_instance_current(), p, zep) == ERR_OK);
-  CHECK(pbuf_free(p) == 0);
+  CHECK(p->ref == 2);
+  return p;
+}
+
+static void
+test_zep(struct netif *zep)
+{
+  struct pbuf *p;
+  unsigned i;
+  /* Keep a caller reference to observe reassembly expiry in both modes. */
+  p = queue_first_fragment(zep);
+  for (i = 0; i < 2; ++i) {
+    test_advance(LOWPAN6_TMR_INTERVAL);
+#if LWIP_TIMERS
+    CHECK(lwip_instance_poll(lwip_instance_current(), MEMP_NUM_SYS_TIMEOUT) == ERR_OK);
+#else
+    lowpan6_tmr();
+#endif
+    CHECK(p->ref == (i == 0 ? 2 : 1));
+  }
+  CHECK(pbuf_free(p) == 1);
 }
 
 void
@@ -245,7 +276,7 @@ test_optional(void)
 #if LWIP_ND6_QUEUEING && !MEMP_MEM_MALLOC
   test_nd6_queue(&second);
 #endif
-#if !MEMP_MEM_MALLOC
+#if LWIP_TIMERS && !MEMP_MEM_MALLOC
   test_driver_retry();
 #endif
 #if LWIP_NUM_NETIF_CLIENT_DATA
@@ -257,7 +288,8 @@ test_optional(void)
   config.zep_netif = &second;
   CHECK(netif_add_noaddr(&zep, &config, zepif_init, lowpan6_input) == &zep);
   CHECK(netif_remove_checked(&second) == ERR_USE);
-  queue_first_fragment(&zep);
+  test_zep(&zep);
+  CHECK(pbuf_free(queue_first_fragment(&zep)) == 0);
 
   /* Destroy a stack with heap clients, ND6, 6LoWPAN and ZEP still live. */
   lwip_instance_leave(peer);
@@ -269,6 +301,11 @@ test_optional(void)
   CHECK(lwip_instance_enter(owner) == ERR_OK);
   CHECK(ip_addr_eq(dns_getserver(0), &server));
   dns_setserver(0, &old);
+  /* Explicit teardown must remove the upper link before its transport. */
+  config.zep_netif = &first;
+  CHECK(netif_add_noaddr(&zep, &config, zepif_init, lowpan6_input) == &zep);
+  CHECK(netif_remove_checked(&first) == ERR_USE);
+  CHECK(netif_remove_checked(&zep) == ERR_OK && zep.state == NULL);
   /* An explicit detach and an attached but unstarted client are both valid. */
   CHECK(autoip_stop(&first) == ERR_OK);
   autoip_remove_struct(&first);

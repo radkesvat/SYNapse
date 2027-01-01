@@ -102,6 +102,10 @@ struct zepif_state {
 #if LWIP_MULTI_INSTANCE
 LWIP_INSTANCE_MODULE(zepif, struct zepif_state *);
 #define zep_interfaces LWIP_INSTANCE_STATE(zepif, struct zepif_state *)
+#endif
+
+#if LWIP_TIMERS
+#if LWIP_MULTI_INSTANCE
 #define zep_lowpan_timer_running (zep_interfaces != NULL)
 #else
 static u8_t zep_lowpan_timer_running;
@@ -116,6 +120,7 @@ zep_lowpan_timer(void *arg)
     sys_timeout(LOWPAN6_TMR_INTERVAL, zep_lowpan_timer, arg);
   }
 }
+#endif /* LWIP_TIMERS */
 
 /* Pass received pbufs into 6LowPAN netif */
 static void
@@ -289,21 +294,23 @@ zepif_init(struct netif *netif)
   err = lowpan6_if_init(netif);
   LWIP_ASSERT("lowpan6_if_init set a state", netif->state == NULL);
   if (err == ERR_OK) {
-#if LWIP_MULTI_INSTANCE
+#if LWIP_TIMERS
     if (!zep_lowpan_timer_running) {
+#if LWIP_MULTI_INSTANCE
       err = sys_timeout_try(LOWPAN6_TMR_INTERVAL, zep_lowpan_timer, NULL);
       if (err != ERR_OK) {
         goto err_ret;
       }
+#else
+      sys_timeout(LOWPAN6_TMR_INTERVAL, zep_lowpan_timer, NULL);
+      zep_lowpan_timer_running = 1;
+#endif
     }
+#endif /* LWIP_TIMERS */
+#if LWIP_MULTI_INSTANCE
     state->netif = netif;
     state->next = zep_interfaces;
     zep_interfaces = state;
-#else
-    if (!zep_lowpan_timer_running) {
-      sys_timeout(LOWPAN6_TMR_INTERVAL, zep_lowpan_timer, NULL);
-      zep_lowpan_timer_running = 1;
-    }
 #endif
     netif->state = state;
     netif->hwaddr_len = 6;
@@ -341,9 +348,11 @@ zepif_cleanup(struct netif *netif)
       continue;
     }
     *link = state->next;
+#if LWIP_TIMERS
     if (!zep_lowpan_timer_running) {
       sys_untimeout(zep_lowpan_timer, NULL);
     }
+#endif
     udp_remove(state->pcb);
     netif->linkoutput = NULL;
     netif->state = NULL;

@@ -70,6 +70,9 @@ struct zepif_init {
   u8_t                addr[6];
 };
 
+/** All ZEP interfaces on a stack share a reassembly timer. When LWIP_TIMERS
+ * is disabled, call lowpan6_tmr() once per LOWPAN6_TMR_INTERVAL milliseconds
+ * on the owner. Remove ZEP interfaces before their bound transport netif. */
 err_t zepif_init(struct netif *netif);
 #if LWIP_MULTI_INSTANCE
 void zepif_cleanup(struct netif *netif);

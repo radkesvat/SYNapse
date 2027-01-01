@@ -199,7 +199,7 @@ main(void)
 #if LWIP_TCP_RACK && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
   test_rack_isolation();
 #endif
-#elif !defined(TEST_TCP_CC) && !defined(TEST_SHARED_POOLS)
+#elif !defined(TEST_TCP_CC) && !defined(TEST_SHARED_POOLS) && LWIP_TIMERS
   test_instance();
   test_parallel();
 #if PPP_SUPPORT
