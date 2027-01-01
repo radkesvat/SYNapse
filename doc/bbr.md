@@ -127,7 +127,7 @@ The sampler checks for a gap in application supply before a write, ACK or recove
 
 BBRv3 uses the connection's active loss detector to choose its loss thresholds. With RACK, a loss rate above 2% ends an upward bandwidth probe. Leaving [Startup due to loss](https://datatracker.ietf.org/doc/html/draft-ietf-ccwg-bbr-07#section-5.3.1.3) also requires at least six fast-recovery loss events in a round. Classic fast retransmit reports just one missing segment per recovery episode, so one loss suffices to leave Startup or end an upward probe. This applies even when the sender uses SACK to track delivery.
 
-A retransmission timeout still records lost bytes and reduces the congestion window. Timeout losses do not count toward leaving Startup.
+A retransmission timeout still records lost bytes and reduces the congestion window. Timeout losses do not count toward leaving Startup, even when ProbeRTT interrupts Startup and the timeout occurs during the probe.
 
 ## Memory and validation
 

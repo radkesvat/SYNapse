@@ -535,6 +535,65 @@ startup_after_timeout(void)
 }
 #endif
 
+#if LWIP_TCP_BBR3 && LWIP_TCP_SACK_IN && !LWIP_TCP_RACK
+/* Keep one segment in flight between writes. Application-limited delivery
+ * lets the RTT estimate expire before Startup has found a plateau. */
+static void
+start_probe_rtt(struct connection *c)
+{
+  const struct tcp_bbr3 *b;
+  unsigned i;
+  open_peer(c, TCP_CC_BBR3, 0, 1);
+  b = &c->pcb->cc.model.bbr3;
+  queue(c, 1);
+  flush(c);
+  test_advance(rtt_ms / 2);
+  for (i = 0; i < 1100; ++i) {
+    queue(c, 1);
+    flush(c);
+    test_advance(rtt_ms / 2);
+    input(c, TCP_ACK, c->pcb->lastack + c->size, 0, 0);
+    if (c->pcb->cc.mode == TCP_CC_PROBE_RTT && b->probe_rtt_round_done) {
+      break;
+    }
+  }
+  CHECK(c->pcb->cc.mode == TCP_CC_PROBE_RTT && b->probe_rtt_started && b->probe_rtt_round_done);
+  CHECK(!b->full_bw_reached && !b->full_bw_count && c->pcb->cc.in_flight == c->size);
+}
+
+static void
+probe_rtt_timeout(void)
+{
+  struct connection c;
+  u32_t left, end;
+  unsigned i;
+  start_probe_rtt(&c);
+  queue(&c, 2);
+  flush(&c);
+  test_advance(rtt_ms / 2);
+  input(&c, TCP_ACK, c.pcb->lastack + c.size, 0, 0);
+  left = c.pcb->lastack;
+  end = c.pcb->snd_nxt;
+  CHECK(end - left == 2U * c.size);
+  for (i = 0; i < 10 && !(c.pcb->flags & TF_RTO); ++i) {
+    test_advance(TCP_SLOW_INTERVAL);
+    tcp_slowtmr();
+  }
+  CHECK((c.pcb->flags & TF_RTO) && c.pcb->cc.lost == 2U * c.size && c.last_seq == left);
+
+  /* A late SACK for the original tail ends ProbeRTT before the repair
+   * closes the loss round. No fast retransmit or plateau occurred. */
+  test_advance(rtt_ms / 2);
+  input(&c, TCP_ACK, left, left + c.size, end);
+  CHECK(c.pcb->cc.mode == TCP_CC_STARTUP && c.pcb->cc.in_recovery);
+  test_advance(rtt_ms / 2);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_recovery && !c.pcb->cc.in_flight && c.pcb->cc.lost == 2U * c.size);
+  CHECK(c.pcb->cc.mode == TCP_CC_STARTUP && !c.pcb->cc.model.bbr3.full_bw_reached);
+  stop(&c);
+}
+#endif
+
 static void
 timeout_recovery(u8_t algorithm, int spurious)
 {
@@ -1030,6 +1089,9 @@ test_congestion(void)
   exercise(TCP_CC_BBR3);
 #if LWIP_TCP_SACK_IN
   fast_recovery(TCP_CC_BBR3, 1);
+#if !LWIP_TCP_RACK
+  probe_rtt_timeout();
+#endif
 #endif
   startup_after_timeout();
 #endif

@@ -562,10 +562,10 @@ static void
 bbr3_loss(struct tcp_pcb *pcb, const struct tcp_cc_loss *loss)
 {
   struct tcp_bbr3 *b = &pcb->cc.model.bbr3;
-  /* Section 5.3.1.3 counts fast-recovery losses for the Startup exit.
-   * RTO declares the whole outstanding flight lost at once. Keep those
-   * declarations in the sampler, but do not infer a full pipe from them. */
-  if (pcb->cc.mode == TCP_CC_STARTUP && b->in_timeout) {
+  /* Section 5.3.1.3 counts only fast-recovery losses for the Startup
+   * exit. ProbeRTT can interrupt Startup and return to it before the
+   * loss round ends. Keep timeout losses in the sampler in both modes. */
+  if (!b->full_bw_reached && b->in_timeout) {
     return;
   }
   if (!b->loss_events) {
@@ -636,7 +636,7 @@ bbr3_event(struct tcp_pcb *pcb, enum tcp_cc_event event, u64_t now)
     b->undo_inflight_longterm = b->inflight_longterm;
     b->in_timeout = event == TCP_CC_RTO;
     if (b->in_timeout) {
-      if (pcb->cc.mode == TCP_CC_STARTUP) {
+      if (!b->full_bw_reached) {
         b->loss_events = 0;
       }
       pcb->cwnd = pcb->mss;
