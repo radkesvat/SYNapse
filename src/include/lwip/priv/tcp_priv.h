@@ -267,6 +267,7 @@ struct tcp_seg {
                                                checksummed into 'chksum' */
 #define TF_SEG_OPTS_WND_SCALE   (u8_t)0x08U /* Include WND SCALE option (only used in SYN segments) */
 #define TF_SEG_OPTS_SACK_PERM   (u8_t)0x10U /* Include SACK Permitted option (only used in SYN segments) */
+#define TF_SEG_EARLY (u8_t)0x20U            /* Written before the SYN-ACK negotiated MSS and options */
 #if LWIP_TCP_SACK_IN
   u8_t rack_flags; /* TCP_SEG_* in priv/tcp_rack.h */
 #endif

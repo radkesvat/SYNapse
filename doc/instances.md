@@ -84,6 +84,12 @@ The same options work in single-stack builds, with or without a TCP/IP thread, a
 
 Each option defaults to zero. The two SACK directions can be enabled independently. Either one advertises SACK permission on an active open. A passive open returns permission only when the peer offered it. A peer without SACK keeps classic duplicate-ACK recovery. With sender SACK alone the stack can discount selectively delivered data when admitting new sends outside classic recovery.
 
+### Queued writes and window changes
+
+A write accepted in `SYN_SENT` waits for the handshake. The sender applies the negotiated MSS and options as each queued segment reaches the head. Splitting keeps PSH and FIN on the final piece. If the interface refuses a fast retransmission, that segment may head the unsent queue while later bytes are still in flight. A new write or FIN always follows the last buffered byte, even with SACK disabled.
+
+The peer can acknowledge a one-byte zero-window probe while the rest of the segment stays queued. The sender returns credit for that byte and uses the next unacknowledged byte for the next probe or window split. Negotiated timestamps also apply to persist and keepalive probes. See the [send-queue tests](../test/unit/tcp/test_tcp.c) and [congestion tests](../test/instances/congestion.c).
+
 ### Reading delivery reports
 
 The sender accepts a cumulative ACK between the oldest outstanding byte and the send edge, inclusive. A repeated ACK can report new ranges. A SACK marks only whole segments that have already been sent. The sender keeps their storage until a cumulative ACK covers them because the receiver may discard out-of-order data. If a cumulative ACK stops at a segment previously reported delivered, the sender discards the stale marks.

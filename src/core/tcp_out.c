@@ -396,6 +396,10 @@ tcp_tail_can_extend(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
   if (seq + TCP_TCPLEN(seg) != pcb->snd_lbb) {
     return 0;
   }
+  if ((seg->flags & TF_SEG_EARLY) && pcb->state != SYN_SENT) {
+    /* A connected callback can write before the old options are resized. */
+    return 0;
+  }
 #if LWIP_TCP_SACK_IN
   return TCP_SEQ_GEQ(seq, pcb->snd_nxt) || TCP_SEQ_LEQ(seq, pcb->lastack) || !tcp_sack_active(pcb);
 #else
@@ -730,6 +734,9 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
 
     if ((seg = tcp_create_segment(pcb, p, 0, pcb->snd_lbb + pos, optflags)) == NULL) {
       goto memerr;
+    }
+    if (pcb->state == SYN_SENT) {
+      seg->flags |= TF_SEG_EARLY;
     }
 #if TCP_OVERSIZE_DBGCHECK
     seg->oversize_left = oversize;
@@ -1072,6 +1079,59 @@ memerr:
   }
 
   return ERR_MEM;
+}
+
+/* tcp_write() can queue data while a SYN is outstanding. Prepare one
+ * head at a time so a small peer MSS need not fit the entire split queue
+ * in memory. A split propagates TF_SEG_EARLY to the remainder. */
+static err_t
+tcp_prepare_early_segment(struct tcp_pcb *pcb)
+{
+  struct tcp_seg *seg = pcb->unsent;
+  u8_t flags = tcp_data_optflags(pcb);
+  u8_t optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(flags, pcb);
+  u16_t payload = TCP_MSS_PAYLOAD(pcb->mss, optlen);
+
+#if LWIP_TCP_TIMESTAMPS || defined(LWIP_HOOK_TCP_OUT_TCPOPT_LENGTH)
+  /* Rebuild only when the negotiated header has a different size.
+   * Keep the old pbuf and sequence space intact on allocation failure. */
+  if (TCPH_HDRLEN_BYTES(seg->tcphdr) != TCP_HLEN + optlen) {
+    u16_t header = (u16_t)(TCP_HLEN + optlen);
+    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(header + seg->len), PBUF_RAM);
+    if (!p) {
+      TCP_STATS_INC(tcp.memerr);
+      return ERR_MEM;
+    }
+    SMEMCPY(p->payload, seg->tcphdr, TCP_HLEN);
+    if (pbuf_copy_partial(seg->p, (u8_t *)p->payload + header, seg->len, seg->p->tot_len - seg->len) !=
+        seg->len) {
+      pbuf_free(p);
+      return ERR_BUF;
+    }
+    pcb->snd_queuelen -= (u16_t)(pbuf_clen(seg->p) - 1);
+    pbuf_free(seg->p);
+    seg->p = p;
+    seg->tcphdr = (struct tcp_hdr *)p->payload;
+    TCPH_HDRLEN_SET(seg->tcphdr, header / 4);
+#if TCP_OVERSIZE
+    if (!seg->next) {
+      pcb->unsent_oversize = 0;
+    }
+#if TCP_OVERSIZE_DBGCHECK
+    seg->oversize_left = 0;
+#endif
+#endif
+  }
+  seg->flags |= flags;
+#endif
+  if (pcb->mss && seg->len > payload) {
+    err_t err = tcp_split_unsent_seg(pcb, payload);
+    if (err != ERR_OK) {
+      return err;
+    }
+  }
+  seg->flags &= (u8_t)~TF_SEG_EARLY;
+  return ERR_OK;
 }
 
 /**
@@ -1486,28 +1546,6 @@ tcp_output(struct tcp_pcb *pcb)
     wnd = tcp_output_rto_window(pcb, seg, wnd);
   }
 #endif
-  /* Handle the current segment not fitting within the window */
-  if (!tcp_seg_sacked(seg) && !TCP_SENDABLE(pcb, seg, wnd)) {
-    /* We need to start the persistent timer when the next unsent segment does not fit
-     * within the remaining (could be 0) send window and RTO timer is not running (we
-     * have no in-flight data). If window is still too small after persist timer fires,
-     * then we split the segment. We don't consider the congestion window since a cwnd
-     * smaller than 1 SMSS implies in-flight data
-     */
-    if (wnd == pcb->snd_wnd && pcb->unacked == NULL && pcb->persist_backoff == 0) {
-      pcb->persist_cnt = 0;
-      pcb->persist_backoff = 1;
-      pcb->persist_probe = 0;
-    }
-    /* We need an ACK, but can't send data now, so send an empty ACK */
-    if (pcb->flags & TF_ACK_NOW) {
-      return tcp_send_empty_ack(pcb);
-    }
-    goto output_done;
-  }
-  /* Stop persist timer, above conditions are not active */
-  pcb->persist_backoff = 0;
-
   /* data available and window allows it to be sent? */
   while (seg != NULL) {
 #if LWIP_TCP_SACK_IN
@@ -1515,15 +1553,50 @@ tcp_output(struct tcp_pcb *pcb)
      * retry. Keep it in sequence order until the cumulative ACK, without
      * sending, charging credit, updating send history or clearing ACKs. */
     if (tcp_seg_sacked(seg)) {
+      pcb->persist_backoff = 0;
       if (pcb->flags & TF_RTO) {
         wnd += LWIP_MIN((u32_t)TCP_TCPLEN(seg), pcb->snd_wnd - wnd);
       }
       goto move_to_unacked;
     }
 #endif
+    if (seg->flags & TF_SEG_EARLY) {
+      if (pcb->state == SYN_SENT) {
+        break;
+      }
+      err = tcp_prepare_early_segment(pcb);
+      if (err != ERR_OK) {
+        /* Leave the segment marked for the next output attempt. The
+         * handshake ACK must still go out when data needs more storage. */
+        tcp_set_flags(pcb, TF_NAGLEMEMERR);
+        if (pcb->rtime < 0) {
+          pcb->rtime = 0;
+        }
+#if LWIP_TCP_PACING
+        tcp_pacing_retry(pcb);
+#endif
+        tcp_rack_timer_update(pcb);
+        if (pcb->flags & TF_ACK_NOW) {
+          tcp_send_empty_ack(pcb);
+        }
+        return err;
+      }
+    }
     if (!TCP_SENDABLE(pcb, seg, wnd)) {
+      /* An idle sender blocked by the peer window uses persist. Make
+       * this decision only after applying the negotiated payload size. */
+      if (wnd == pcb->snd_wnd && pcb->unacked == NULL && pcb->persist_backoff == 0) {
+        pcb->persist_cnt = 0;
+        pcb->persist_backoff = 1;
+        pcb->persist_probe = 0;
+      }
+      if (pcb->flags & TF_ACK_NOW) {
+        tcp_rack_timer_update(pcb);
+        return tcp_send_empty_ack(pcb);
+      }
       break;
     }
+    pcb->persist_backoff = 0;
     LWIP_ASSERT("RST not expected here!",
                 (TCPH_FLAGS(seg->tcphdr) & TCP_RST) == 0);
     /* Stop sending if the nagle algorithm would prevent it
