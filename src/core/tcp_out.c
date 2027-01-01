@@ -1769,8 +1769,6 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
     opts += 1;
   }
 #if LWIP_TCP_TIMESTAMPS
-  pcb->ts_lastacksent = pcb->rcv_nxt;
-
   if (seg->flags & TF_SEG_OPTS_TS) {
     tcp_build_timestamp_option(pcb, opts);
 #if LWIP_TCP_RACK
@@ -1886,6 +1884,9 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
     pcb->rtime = 0;
   }
   if (err == ERR_OK) {
+#if LWIP_TCP_TIMESTAMPS
+    pcb->ts_lastacksent = lwip_ntohl(seg->tcphdr->ackno);
+#endif
     if (pcb->nrtx && pcb->unacked == NULL && pcb->lastack == pcb->snd_nxt) {
       /* No previous flight. Discard backoff from local refusals. */
       pcb->nrtx = 0;
@@ -2447,6 +2448,24 @@ tcp_rst_netif(struct netif *netif, u32_t seqno, u32_t ackno,
   }
 }
 
+/* ACKs and probes share a mutable PCB. RSTs can be sent without one. */
+static err_t
+tcp_output_control_ack(struct tcp_pcb *pcb, struct pbuf *p, u8_t optflags, u8_t num_sacks)
+{
+  err_t err;
+#if LWIP_TCP_TIMESTAMPS
+  const u32_t ackno = pcb->rcv_nxt;
+#endif
+  tcp_output_fill_options(pcb, p, optflags, num_sacks);
+  err = tcp_output_control_segment(pcb, p, &pcb->local_ip, &pcb->remote_ip);
+#if LWIP_TCP_TIMESTAMPS
+  if (err == ERR_OK) {
+    pcb->ts_lastacksent = ackno;
+  }
+#endif
+  return err;
+}
+
 /**
  * Send an ACK without data.
  *
@@ -2457,16 +2476,12 @@ tcp_send_empty_ack(struct tcp_pcb *pcb)
 {
   err_t err;
   struct pbuf *p;
-  u8_t optlen, optflags = 0;
+  u8_t optlen, optflags;
   u8_t num_sacks = 0;
 
   LWIP_ASSERT("tcp_send_empty_ack: invalid pcb", pcb != NULL);
 
-#if LWIP_TCP_TIMESTAMPS
-  if (pcb->flags & TF_TIMESTAMP) {
-    optflags = TF_SEG_OPTS_TS;
-  }
-#endif
+  optflags = tcp_data_optflags(pcb);
   optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(optflags, pcb);
 
 #if LWIP_TCP_SACK_OUT
@@ -2483,15 +2498,9 @@ tcp_send_empty_ack(struct tcp_pcb *pcb)
     LWIP_DEBUGF(TCP_OUTPUT_DEBUG, ("tcp_output: (ACK) could not allocate pbuf\n"));
     return ERR_BUF;
   }
-  tcp_output_fill_options(pcb, p, optflags, num_sacks);
-
-#if LWIP_TCP_TIMESTAMPS
-  pcb->ts_lastacksent = pcb->rcv_nxt;
-#endif
-
   LWIP_DEBUGF(TCP_OUTPUT_DEBUG,
               ("tcp_output: sending ACK for %"U32_F"\n", pcb->rcv_nxt));
-  err = tcp_output_control_segment(pcb, p, &pcb->local_ip, &pcb->remote_ip);
+  err = tcp_output_control_ack(pcb, p, optflags, num_sacks);
   if (err != ERR_OK) {
     /* let tcp_fasttmr retry sending this ACK */
     tcp_set_flags(pcb, TF_ACK_DELAY | TF_ACK_NOW);
@@ -2516,9 +2525,12 @@ tcp_keepalive(struct tcp_pcb *pcb)
 {
   err_t err;
   struct pbuf *p;
-  u8_t optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(0, pcb);
+  u8_t optflags, optlen;
 
   LWIP_ASSERT("tcp_keepalive: invalid pcb", pcb != NULL);
+
+  optflags = tcp_data_optflags(pcb);
+  optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(optflags, pcb);
 
   LWIP_DEBUGF(TCP_DEBUG, ("tcp_keepalive: sending KEEPALIVE probe to "));
   ip_addr_debug_print_val(TCP_DEBUG, pcb->remote_ip);
@@ -2533,8 +2545,7 @@ tcp_keepalive(struct tcp_pcb *pcb)
                 ("tcp_keepalive: could not allocate memory for pbuf\n"));
     return ERR_MEM;
   }
-  tcp_output_fill_options(pcb, p, 0, 0);
-  err = tcp_output_control_segment(pcb, p, &pcb->local_ip, &pcb->remote_ip);
+  err = tcp_output_control_ack(pcb, p, optflags, 0);
 
   LWIP_DEBUGF(TCP_DEBUG, ("tcp_keepalive: seqno %"U32_F" ackno %"U32_F" err %d.\n",
                           pcb->snd_nxt - 1, pcb->rcv_nxt, (int)err));
@@ -2559,7 +2570,7 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
   u16_t len;
   u8_t is_fin;
   u32_t snd_nxt;
-  u8_t optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(0, pcb);
+  u8_t optflags, optlen;
 
   LWIP_ASSERT("tcp_zero_window_probe: invalid pcb", pcb != NULL);
 
@@ -2590,6 +2601,8 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
   is_fin = ((TCPH_FLAGS(seg->tcphdr) & TCP_FIN) != 0) && (seg->len == 0);
   /* we want to send one seqno: either FIN or data (no options) */
   len = is_fin ? 0 : 1;
+  optflags = tcp_data_optflags(pcb);
+  optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(optflags, pcb);
 
   p = tcp_output_alloc_header(pcb, optlen, len, seg->tcphdr->seqno);
   if (p == NULL) {
@@ -2602,19 +2615,15 @@ tcp_zero_window_probe(struct tcp_pcb *pcb)
     /* FIN segment, no data */
     TCPH_FLAGS_SET(tcphdr, TCP_ACK | TCP_FIN);
   } else {
-    /* Data segment, copy in one byte from the head of the unacked queue */
-    char *d = ((char *)p->payload + TCP_HLEN);
-    /* Depending on whether the segment has already been sent (unacked) or not
-       (unsent), seg->p->payload points to the IP header or TCP header.
-       Ensure we copy the first TCP data byte: */
+    /* Leave room for all TCP options, including those added by the port. */
+    char *d = (char *)p->payload + TCP_HLEN + optlen;
+    /* A retry may still have the IP header ahead of its TCP header. */
     pbuf_copy_partial(seg->p, d, 1, seg->p->tot_len - seg->len);
   }
 
   /* The byte may be acknowledged without the window being opened. */
   snd_nxt = lwip_ntohl(seg->tcphdr->seqno) + 1;
-  tcp_output_fill_options(pcb, p, 0, 0);
-
-  err = tcp_output_control_segment(pcb, p, &pcb->local_ip, &pcb->remote_ip);
+  err = tcp_output_control_ack(pcb, p, optflags, 0);
   if (err == ERR_OK && TCP_SEQ_LT(pcb->snd_nxt, snd_nxt)) {
     pcb->snd_nxt = snd_nxt;
 #if LWIP_TCP_CC

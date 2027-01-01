@@ -2390,6 +2390,65 @@ START_TEST(test_tcp_write_timestamp_padding)
 }
 END_TEST
 
+/** Keepalive and persist probes use the timestamps negotiated in the handshake. */
+START_TEST(test_tcp_timestamp_probes)
+{
+  struct test_tcp_counters counters = { 0 };
+  struct test_tcp_txcounters txcounters;
+  struct netif netif;
+  struct tcp_pcb *pcb;
+  struct tcp_hdr header;
+  struct pbuf *p;
+  const u32_t options[3] = { PP_HTONL(0x0101080aUL), PP_HTONL(0x12345678UL), 0 };
+  const int probe = _i / 2;
+  const u8_t optlen = (_i % 2) ? sizeof(options) : 0;
+  u32_t expected_seq;
+
+  test_tcp_init_netif(&netif, &txcounters, &test_local_ip, &test_netmask);
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  EXPECT(tcp_connect(pcb, &test_remote_ip, TEST_REMOTE_PORT, NULL) == ERR_OK);
+  p = tcp_create_rx_segment_opt(pcb, NULL, 0, 0, pcb->snd_nxt - pcb->lastack, TCP_SYN | TCP_ACK,
+                                probe ? 0 : TCP_WND, (const u8_t *)options, optlen);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT_RET(pcb->state == ESTABLISHED);
+  EXPECT(tcp_is_flag_set(pcb, TF_TIMESTAMP) == (optlen != 0));
+
+  txcounters.copy_tx_packets = 1;
+  if (probe) {
+    expected_seq = pcb->snd_nxt;
+    EXPECT(tcp_write(pcb, "xy", 2, TCP_WRITE_FLAG_COPY) == ERR_OK);
+    EXPECT(tcp_output(pcb) == ERR_OK);
+    EXPECT_RET(pcb->persist_backoff && !txcounters.tx_packets);
+    EXPECT(tcp_zero_window_probe(pcb) == ERR_OK);
+  } else {
+    expected_seq = pcb->snd_nxt - 1;
+    EXPECT(tcp_keepalive(pcb) == ERR_OK);
+  }
+  p = txcounters.tx_packets;
+  EXPECT_RET(p != NULL);
+  EXPECT(p->tot_len == IP_HLEN + TCP_HLEN + optlen + probe);
+  EXPECT(pbuf_copy_partial(p, &header, TCP_HLEN, IP_HLEN) == TCP_HLEN);
+  EXPECT(TCPH_HDRLEN_BYTES(&header) == TCP_HLEN + optlen);
+  EXPECT(TCPH_FLAGS(&header) == TCP_ACK);
+  EXPECT(lwip_ntohl(header.seqno) == expected_seq);
+  EXPECT(lwip_ntohl(header.ackno) == pcb->rcv_nxt);
+  if (optlen) {
+    u32_t sent[3];
+    EXPECT(pbuf_copy_partial(p, sent, optlen, IP_HLEN + TCP_HLEN) == optlen);
+    EXPECT(sent[0] == options[0] && sent[2] == options[1]);
+  }
+  if (probe) {
+    EXPECT(pbuf_get_at(p, IP_HLEN + TCP_HLEN + optlen) == 'x');
+  }
+  pbuf_free(p);
+  txcounters.tx_packets = NULL;
+  txcounters.copy_tx_packets = 0;
+  tcp_abort(pcb);
+}
+END_TEST
+
 static const u32_t tcp_timestamp_values[] = {0,
                                              0x01020304UL,
                                              0x7fffffffUL,
@@ -2499,6 +2558,7 @@ tcp_suite(void)
   tcase_add_checked_fixture(tc, tcp_setup, tcp_teardown);
   tcase_add_loop_test(tc, test_tcp_write_timestamp_padding, 0,
                       2 * LWIP_ARRAYSIZE(tcp_timestamp_send_cases));
+  tcase_add_loop_test(tc, test_tcp_timestamp_probes, 0, 4);
   suite_add_tcase(s, tc);
 
   tc = tcase_create("TCP timestamp parsing");
