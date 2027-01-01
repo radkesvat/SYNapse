@@ -601,7 +601,6 @@ static void
 bbr3_undo(struct tcp_pcb *pcb)
 {
   struct tcp_bbr3 *b = &pcb->cc.model.bbr3;
-  bbr3_restore_cwnd(pcb);
   b->loss_events = 0;
   b->loss_round_delivered = pcb->cc.delivered;
   b->full_bw_count = 0;
@@ -643,12 +642,16 @@ bbr3_event(struct tcp_pcb *pcb, enum tcp_cc_event event, u64_t now)
     }
     break;
   case TCP_CC_RECOVERY_END:
-    b->in_timeout = 0;
-    bbr3_restore_cwnd(pcb);
-    break;
   case TCP_CC_UNDO:
     b->in_timeout = 0;
-    bbr3_undo(pcb);
+    /* A covering ACK can have no new delivery credit and skip the cwnd
+     * update. Leave restoration to ProbeRTT exit while its cap applies. */
+    if (pcb->cc.mode != TCP_CC_PROBE_RTT) {
+      bbr3_restore_cwnd(pcb);
+    }
+    if (event == TCP_CC_UNDO) {
+      bbr3_undo(pcb);
+    }
     break;
   case TCP_CC_TX_START:
     b->idle_restart = 1;

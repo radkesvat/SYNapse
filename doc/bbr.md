@@ -129,6 +129,8 @@ BBRv3 uses the connection's active loss detector to choose its loss thresholds. 
 
 A retransmission timeout still records lost bytes and reduces the congestion window. Timeout losses do not count toward leaving Startup, even when ProbeRTT interrupts Startup and the timeout occurs during the probe.
 
+When recovery finishes or is undone during ProbeRTT, BBRv3 keeps the probe's window cap until the probe ends. This also covers a cumulative ACK that completes recovery without any new delivery credit, for example after the peer discarded data it had already reported in a SACK.
+
 ## Memory and validation
 
 The PCB contains one shared sampler and pacer plus a union sized for the largest enabled model. Segment snapshots live in `struct tcp_seg`, including descriptors used for out-of-order receive queues. All full PCBs in a BBR-enabled build pay the storage cost even when a particular connection selects classic TCP.

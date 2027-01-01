@@ -535,7 +535,7 @@ startup_after_timeout(void)
 }
 #endif
 
-#if LWIP_TCP_BBR3 && LWIP_TCP_SACK_IN && !LWIP_TCP_RACK
+#if LWIP_TCP_BBR3 && LWIP_TCP_SACK_IN
 /* Keep one segment in flight between writes. Application-limited delivery
  * lets the RTT estimate expire before Startup has found a plateau. */
 static void
@@ -561,6 +561,47 @@ start_probe_rtt(struct connection *c)
   CHECK(!b->full_bw_reached && !b->full_bw_count && c->pcb->cc.in_flight == c->size);
 }
 
+#if LWIP_TCP_RACK
+static void
+probe_rtt_reneging(void)
+{
+  struct connection c;
+  u32_t cap, prior, left, end;
+  u64_t delivered;
+  start_probe_rtt(&c);
+  cap = c.pcb->cwnd;
+  prior = c.pcb->cc.model.bbr3.prior_cwnd;
+  CHECK(prior > cap);
+  left = c.pcb->lastack;
+  queue(&c, 1);
+  flush(&c);
+  end = c.pcb->snd_nxt;
+  CHECK(end - left == 2U * c.size);
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, left, left + c.size, end);
+  CHECK(c.pcb->cc.in_recovery && c.last_seq == left);
+
+  /* The peer discards the SACKed tail. Its eventual cumulative ACK ends
+   * recovery without delivering any new bytes to the rate sampler. */
+  c.echo = sys_now();
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, left + c.size, 0, 0);
+  CHECK(c.last_seq == left + c.size && c.pcb->cc.in_recovery);
+  delivered = c.pcb->cc.delivered;
+  test_advance(rtt_ms);
+  input(&c, TCP_ACK, end, 0, 0);
+  CHECK(!c.pcb->cc.in_recovery && !c.pcb->cc.in_flight && c.pcb->cc.delivered == delivered);
+  CHECK(c.pcb->cc.mode == TCP_CC_PROBE_RTT && c.pcb->cwnd <= cap);
+  queue(&c, 4);
+  queue(&c, 4);
+  flush(&c);
+  CHECK(c.pcb->cc.in_flight && c.pcb->cc.in_flight <= cap && c.pcb->unsent);
+  test_advance(200);
+  input(&c, TCP_ACK, c.pcb->snd_nxt, 0, 0);
+  CHECK(c.pcb->cc.mode == TCP_CC_STARTUP && c.pcb->cwnd >= prior);
+  stop(&c);
+}
+#else
 static void
 probe_rtt_timeout(void)
 {
@@ -592,6 +633,7 @@ probe_rtt_timeout(void)
   CHECK(c.pcb->cc.mode == TCP_CC_STARTUP && !c.pcb->cc.model.bbr3.full_bw_reached);
   stop(&c);
 }
+#endif
 #endif
 
 static void
@@ -1089,7 +1131,9 @@ test_congestion(void)
   exercise(TCP_CC_BBR3);
 #if LWIP_TCP_SACK_IN
   fast_recovery(TCP_CC_BBR3, 1);
-#if !LWIP_TCP_RACK
+#if LWIP_TCP_RACK
+  probe_rtt_reneging();
+#else
   probe_rtt_timeout();
 #endif
 #endif
