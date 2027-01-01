@@ -79,11 +79,10 @@
  * @{
  */
 /**
- * NO_SYS==1: Use lwIP without OS-awareness (no thread, semaphores, mutexes or
- * mboxes). This means threaded APIs cannot be used (socket, netconn,
- * i.e. everything in the 'api' folder), only the callback-style raw API is
- * available (and you have to watch out for yourself that you don't access
- * lwIP functions/structures from more than one context at a time!)
+ * NO_SYS==1 runs lwIP without a TCP/IP thread. Use the callback-style raw
+ * API and access each stack from one execution context at a time.
+ * The socket and netconn APIs require NO_SYS=0. Disable them by setting
+ * LWIP_SOCKET=0 and LWIP_NETCONN=0 when using NO_SYS=1.
  */
 #if !defined NO_SYS || defined __DOXYGEN__
 #define NO_SYS                          0
@@ -282,9 +281,8 @@ void lwip_instance_assert_current(void);
  * @{
  */
 /**
- * MEM_LIBC_MALLOC==1: Use malloc/free/realloc provided by your C-library
- * instead of the lwip internal allocator. Can save code size if you
- * already use it. Specialized case of MEM_CUSTOM_ALLOCATOR.
+ * MEM_LIBC_MALLOC==1 selects malloc, free and calloc from the C library.
+ * This sets MEM_CUSTOM_ALLOCATOR and all three allocator macros below.
  * @see MEM_CUSTOM_ALLOCATOR
  */
 #if !defined MEM_LIBC_MALLOC || defined __DOXYGEN__
@@ -297,9 +295,8 @@ void lwip_instance_assert_current(void);
 #endif
 
 /**
- * MEM_CUSTOM_ALLOCATOR==1: Use malloc/free/realloc provided by a custom
- * implementation instead of the lwip internal allocator. Can save code size if
- * you already use it. If enabled, you have to define those functions:
+ * MEM_CUSTOM_ALLOCATOR==1 selects a custom heap allocator. For your own
+ * implementation, leave MEM_LIBC_MALLOC disabled and define all three macros.
  *  \#define MEM_CUSTOM_FREE   my_free
  *  \#define MEM_CUSTOM_MALLOC my_malloc
  *  \#define MEM_CUSTOM_CALLOC my_calloc
@@ -1601,10 +1598,10 @@ void lwip_instance_assert_current(void);
 #endif
 
 /**
- * LWIP_TCP_TIMESTAMPS==1: support the TCP timestamp option.
- * The timestamp option is currently only used to help remote hosts, it is not
- * really used locally. Therefore, it is only enabled when a TS option is
- * received in the initial SYN packet from a remote host.
+ * LWIP_TCP_TIMESTAMPS==1 enables TCP timestamp negotiation. Active opens
+ * offer timestamps in the SYN. Passive opens return the option in the
+ * SYN-ACK only if the peer offered it. When negotiated, RACK can use
+ * timestamp echoes to identify and undo spurious loss recovery.
  */
 #if !defined LWIP_TCP_TIMESTAMPS || defined __DOXYGEN__
 #define LWIP_TCP_TIMESTAMPS             0
