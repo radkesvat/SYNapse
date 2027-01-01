@@ -33,6 +33,7 @@ capture(struct netif *netif, struct pbuf *p, const ip4_addr_t *dst)
 #if LWIP_TCP_ACK_BATCH
   if (e->checking_flush) {
     CHECK(tcp_ack_batch_begin() == ERR_INPROGRESS);
+    CHECK(tcp_ack_batch_end() == ERR_INPROGRESS);
 #if LWIP_MULTI_INSTANCE
     CHECK(lwip_instance_poll(lwip_instance_current(), 1) == ERR_INPROGRESS);
 #endif

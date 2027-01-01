@@ -402,7 +402,8 @@ tcp_ack_batch_end(void)
 {
   LWIP_ASSERT_CORE_LOCKED();
   if (!tcp_ack_batch_active()) {
-    return ERR_VAL;
+    /* A flush closes the batch before calling the output driver. */
+    return tcp_ack_state_current.flushing ? ERR_INPROGRESS : ERR_VAL;
   }
   return tcp_ack_batch_flush();
 }
