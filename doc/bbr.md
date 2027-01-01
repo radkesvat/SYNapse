@@ -27,7 +27,9 @@ Set options in `lwipopts.h` and rebuild the stack and all callers together. To o
 
 Both BBR options default to zero. Either enables `LWIP_TCP_CC` and `LWIP_TCP_PACING` automatically. They require `LWIP_TCP` and 64-bit integer types (`LWIP_HAVE_INT64`). Set `TCP_DEFAULT_CC` to a compiled-in ID to select the initial algorithm for new PCBs. This also applies to connections created through Netconn and sockets.
 
-The supplied [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) lists include all sources. Projects that list files manually should add `tcp_cc.c`, `tcp_rate.c`, `tcp_pacing.c`, `tcp_bbr.c` and `tcp_bbr3.c` from [src/core](../src/core). Disabled controllers compile out. The implementation uses integer arithmetic and requires no kernel, external controller library or runtime allocation for controller state.
+The supplied [CMake](../src/Filelists.cmake) and [Make](../src/Filelists.mk) lists include all sources. If you maintain a manual source list, add `tcp_cc.c`, `tcp_rate.c`, `tcp_pacing.c`, `tcp_bbr.c` and `tcp_bbr3.c` from [src/core](../src/core). When `LWIP_TCP_SACK_IN=1` as shown above, also add `tcp_rack.c`. It implements the sender SACK scoreboard even when RACK is off.
+
+Disabled controllers compile out. The implementation uses integer arithmetic and requires no kernel, external controller library or runtime allocation for controller state.
 
 ## Selecting a sender
 
