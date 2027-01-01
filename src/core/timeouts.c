@@ -203,15 +203,19 @@ static void (*sender_wakeup)(void);
 static u32_t sender_wait_until;
 static int sender_wait_forever;
 
-void
+u32_t
 tcp_sender_timer_wait(void (*notify)(void))
 {
-  sender_wakeup = notify;
+  u32_t delay = 0;
   if (notify != NULL) {
-    u32_t delay = sys_timeouts_sleeptime();
+    delay = sys_timeouts_sleeptime();
     sender_wait_forever = delay == SYS_TIMEOUTS_SLEEPTIME_INFINITE;
-    sender_wait_until = sys_now() + delay;
+    if (delay && !sender_wait_forever) {
+      sender_wait_until = sys_now() + delay;
+    }
   }
+  sender_wakeup = delay ? notify : NULL;
+  return delay;
 }
 
 void
@@ -495,13 +499,14 @@ sys_timeout_abs(u32_t abs_time, sys_timeout_handler handler, void *arg)
                              (void *)timeout, abs_time, handler_name, (void *)arg));
 #endif /* LWIP_DEBUG_TIMERNAMES */
 
-  if (next_timeout == NULL) {
-    next_timeout = timeout;
-    return ERR_OK;
-  }
-  if (TIME_LESS_THAN(timeout->time, next_timeout->time)) {
+  if (next_timeout == NULL || TIME_LESS_THAN(timeout->time, next_timeout->time)) {
     timeout->next = next_timeout;
     next_timeout = timeout;
+#if TCP_SENDER_TIMER_WAKEUP
+    /* A caller under the core lock can start TCP maintenance while the
+     * TCP/IP thread is waiting for a later deadline or no deadline. */
+    tcp_sender_timer_changed();
+#endif
   } else {
     for (t = next_timeout; t != NULL; t = t->next) {
       if ((t->next == NULL) || TIME_LESS_THAN(timeout->time, t->next->time)) {
@@ -824,6 +829,9 @@ sys_restart_timeouts(void)
   for (t = next_timeout; t != NULL; t = t->next) {
     t->time = (t->time - base) + now;
   }
+#if TCP_SENDER_TIMER_WAKEUP
+  tcp_sender_timer_changed();
+#endif
 }
 
 /** Return the time left before the next timeout is due. If no timeouts are

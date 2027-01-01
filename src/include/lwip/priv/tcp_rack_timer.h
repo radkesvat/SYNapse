@@ -29,11 +29,13 @@ int tcp_rack_timer_fallback(const struct tcp_pcb *pcb);
 #define tcp_rack_timer_fallback(pcb) 1
 #endif
 
-#if LWIP_TCP && LWIP_TIMERS && !LWIP_TIMERS_CUSTOM && !NO_SYS && LWIP_TCPIP_CORE_LOCKING &&                  \
-    (LWIP_TCP_RACK || LWIP_TCP_PACING)
+/* The mailbox also waits for ordinary timers, including the first TCP
+ * maintenance deadline on builds without RACK or pacing. */
+#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM && !NO_SYS && LWIP_TCPIP_CORE_LOCKING
 #define TCP_SENDER_TIMER_WAKEUP 1
-/* Only a caller holding the core lock can install or wake the sleeper. */
-void tcp_sender_timer_wait(void (*notify)(void));
+/* Under the core lock, register a sleeper and return its mailbox delay.
+ * A zero delay leaves no sleeper. Pass NULL to cancel after waking. */
+u32_t tcp_sender_timer_wait(void (*notify)(void));
 void tcp_sender_timer_changed(void);
 #else
 #define TCP_SENDER_TIMER_WAKEUP 0

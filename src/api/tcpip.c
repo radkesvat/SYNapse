@@ -124,16 +124,17 @@ tcpip_mbox_fetch(sys_mbox_t *mbox, void **msg)
 again:
   LWIP_ASSERT_CORE_LOCKED();
 
+#if TCP_SENDER_TIMER_WAKEUP
+  sleeptime = tcp_sender_timer_wait(tcpip_sender_notify);
+#else
   sleeptime = sys_timeouts_sleeptime();
+#endif
   if (sleeptime == 0) {
     sys_check_timeouts();
     /* We try again to fetch a message from the mbox. */
     goto again;
   }
 
-#if TCP_SENDER_TIMER_WAKEUP
-  tcp_sender_timer_wait(tcpip_sender_notify);
-#endif
   UNLOCK_TCPIP_CORE();
   res = sys_arch_mbox_fetch(mbox, msg, sleeptime == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? 0 : sleeptime);
   LOCK_TCPIP_CORE();

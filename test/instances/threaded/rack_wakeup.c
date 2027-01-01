@@ -3,9 +3,12 @@
  * let this test control the clock and join the normally permanent thread. */
 #include "../test.h"
 #include "lwip/tcpip.h"
-#if LWIP_TCP_PACING
-#include "lwip/tcp.h"
 #include "lwip/priv/tcp_rack_timer.h"
+#ifdef TEST_CONNECT_WAKEUP
+#include "lwip/priv/tcp_priv.h"
+#include "lwip/timeouts.h"
+#elif LWIP_TCP_PACING
+#include "lwip/tcp.h"
 #else
 #include "../rack_flight.h"
 #endif
@@ -18,6 +21,33 @@ static sem_t entered;
 static pthread_t worker;
 static lwip_thread_fn start;
 static sys_mbox_t *mailbox;
+
+#ifdef TEST_CONNECT_WAKEUP
+#define FIRST_DELAY TCP_TMR_INTERVAL
+static unsigned sent;
+
+static err_t
+output(struct netif *netif, struct pbuf *p, const ip4_addr_t *destination)
+{
+  LWIP_UNUSED_ARG(netif);
+  LWIP_UNUSED_ARG(p);
+  LWIP_UNUSED_ARG(destination);
+  ++sent;
+  return ERR_OK;
+}
+
+static err_t
+init_netif(struct netif *netif)
+{
+  netif->name[0] = 't';
+  netif->name[1] = 'c';
+  netif->mtu = 1500;
+  netif->output = output;
+  return ERR_OK;
+}
+#else
+#define FIRST_DELAY 10U
+#endif
 
 u32_t
 __wrap_sys_now(void)
@@ -58,13 +88,18 @@ __wrap_sys_arch_mbox_fetch(sys_mbox_t *box, void **msg, u32_t timeout)
     return 0;
   }
   if (waits == 2) {
-    CHECK(timeout == 10);
+    CHECK(timeout == FIRST_DELAY);
     now += timeout;
     return SYS_ARCH_TIMEOUT;
   }
+#ifdef TEST_CONNECT_WAKEUP
+  /* The peer is silent. TCP maintenance must run and rearm. */
+  CHECK(waits == 3 && timeout == TCP_TMR_INTERVAL);
+#else
   /* Neither a blocked probe nor an expired pacing deadline should leave
    * work queued or cause a zero-timeout loop. */
   CHECK(waits == 3 && timeout == (finite_wait ? 990U : 0U));
+#endif
   mailbox = box;
   pthread_exit(NULL);
 }
@@ -88,7 +123,12 @@ ready(void *arg)
 int
 main(int argc, char **argv)
 {
-#if LWIP_TCP_PACING
+#ifdef TEST_CONNECT_WAKEUP
+  struct netif netif = { 0 };
+  struct tcp_pcb *pcb;
+  ip4_addr_t address, mask;
+  ip_addr_t peer;
+#elif LWIP_TCP_PACING
   struct tcp_pcb pcb = { 0 };
 #else
   struct rack_flight f = { 0 };
@@ -99,7 +139,20 @@ main(int argc, char **argv)
   tcpip_init(ready, NULL);
   CHECK(sem_wait(&entered) == 0);
   LOCK_TCPIP_CORE();
-#if LWIP_TCP_PACING
+#ifdef TEST_CONNECT_WAKEUP
+  /* The first active PCB starts the ordinary TCP timer, before RACK or
+   * pacing could schedule any sender-specific deadline. */
+  IP4_ADDR(&address, 192, 0, 2, 1);
+  IP4_ADDR(&mask, 255, 255, 255, 0);
+  IP_ADDR4(&peer, 192, 0, 2, 2);
+  CHECK(netif_add(&netif, &address, &mask, NULL, NULL, init_netif, tcpip_input));
+  netif_set_up(&netif);
+  netif_set_link_up(&netif);
+  pcb = tcp_new();
+  CHECK(pcb);
+  CHECK(tcp_connect(pcb, &peer, 80, NULL) == ERR_OK);
+  CHECK(sent == 1 && pcb->state == SYN_SENT && pcb->rtime == 0);
+#elif LWIP_TCP_PACING
   /* A queued sender with no SACK negotiation and no unacked segments.
    * Change its rate while the initial mailbox wake is still pending. */
   pcb.state = ESTABLISHED;
@@ -113,7 +166,7 @@ main(int argc, char **argv)
   rack_arm(&f, 50);
   rack_arm(&f, 10);
 #endif
-  CHECK(sys_timeouts_sleeptime() == 10);
+  CHECK(sys_timeouts_sleeptime() == FIRST_DELAY);
   UNLOCK_TCPIP_CORE();
 
   CHECK(pthread_join(worker, NULL) == 0);
@@ -123,6 +176,13 @@ main(int argc, char **argv)
   if (finite_wait) {
     sys_untimeout(unexpected, NULL);
   }
+#ifdef TEST_CONNECT_WAKEUP
+  CHECK(pcb->rtime == 1 && sent == 1);
+  tcp_abort(pcb);
+  netif_remove(&netif);
+  now += TCP_TMR_INTERVAL;
+  sys_check_timeouts();
+#endif
   CHECK(sys_timeouts_sleeptime() == SYS_TIMEOUTS_SLEEPTIME_INFINITE);
   UNLOCK_TCPIP_CORE();
   sys_mbox_free(mailbox);

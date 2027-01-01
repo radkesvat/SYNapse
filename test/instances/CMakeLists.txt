@@ -165,6 +165,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Cla
         set_tests_properties(${name}_infinite ${name}_finite PROPERTIES TIMEOUT 15)
     endfunction()
     add_wakeup_test(rack_wakeup)
+    add_wakeup_test(connect_wakeup)
+    target_compile_definitions(connect_wakeup PRIVATE
+        TEST_CONNECT_WAKEUP=1 LWIP_TCP_RACK=0 MEMP_NUM_SYS_TIMEOUT=4)
     add_wakeup_test(pacing_wakeup)
     target_compile_definitions(pacing_wakeup PRIVATE LWIP_TCP_PACING=1)
 endif()
