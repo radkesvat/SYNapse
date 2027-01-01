@@ -168,7 +168,7 @@ static void status_cb(ppp_pcb *pcb, int err_code, void *ctx) {
 
   /* ppp_close() was previously called, don't reconnect */
   if (err_code == PPPERR_USER) {
-    /* ppp_free(); -- can be called here */
+    /* The owner can now release the disconnected link. */
     return;
   }
 
@@ -373,10 +373,16 @@ ppp_close(ppp, nocarrier);
  */
 
 /*
- * Free the PPP control block, can only be called if PPP session is in the
- * dead state (i.e. disconnected). You need to call ppp_close() before.
+ * Free the PPP control block once the session reaches the dead phase.
+ * Keep any underlying interface attached until ppp_free() succeeds.
+ * In multi-instance builds, close TCP listeners and UDP or RAW PCBs
+ * bound to the PPP interface before calling ppp_free(). If it returns
+ * ERR_USE, release those bindings and retry. Quiesce the stack only
+ * after all its PPP control blocks have been freed.
  */
-ppp_free(ppp);
+if (ppp_free(ppp) == ERR_OK) {
+  ppp = NULL;
+}
 
 
 

@@ -649,9 +649,11 @@ err_t ppp_close(ppp_pcb *pcb, u8_t nocarrier);
  * You must use ppp_close() before if you wish to terminate
  * an established PPP session.
  *
- * This function removes the PPP netif. Keep any underlying interface
- * attached until it returns. In multi-instance builds, quiescing a stack
- * returns ERR_USE while any PPP control block still needs ppp_free().
+ * This function removes the PPP netif. Keep the underlying interface
+ * attached until ppp_free() succeeds. In multi-instance builds, ERR_USE
+ * leaves the control block intact. Close TCP listeners and UDP or RAW
+ * PCBs bound to this PPP netif and retry. lwip_instance_quiesce() returns
+ * ERR_USE while any PPP control block remains.
  *
  * Return 0 on success, an error code on failure.
  */

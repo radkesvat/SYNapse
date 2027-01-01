@@ -75,11 +75,14 @@ test_ppp(void)
   CHECK(sock && udp_bind(sock, IP4_ADDR_ANY, 10123) == ERR_OK);
   CHECK(udp_bind_netif_checked(sock, &second) == ERR_OK);
   CHECK(ppp_free(serial_b) == ERR_USE);
+  CHECK(ppp_netif(serial_b) == &second && second.instance == peer);
+  CHECK(second.generation != 0 && second.generation == sock->netif_generation);
   lwip_instance_leave(peer);
   CHECK(lwip_instance_quiesce(peer) == ERR_USE);
   CHECK(lwip_instance_enter(peer) == ERR_OK);
   udp_remove(sock);
   CHECK(ppp_free(serial_b) == ERR_OK);
+  CHECK(second.instance == NULL && second.generation == 0);
   CHECK(netif_add_noaddr(&port, NULL, dummy, netif_input) == &port);
   CHECK(pppoe_create(&second, &foreign, "", "", link_status, NULL) == NULL);
   serial_b = pppoe_create(&second, &port, "", "", link_status, NULL);
