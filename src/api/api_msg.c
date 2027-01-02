@@ -905,8 +905,10 @@ netconn_mark_mbox_invalid(struct netconn *conn)
   for (i = 0; i < num_waiting; i++) {
     if (sys_mbox_valid_val(conn->recvmbox)) {
       sys_mbox_trypost(&conn->recvmbox, msg);
+#if LWIP_TCP
     } else {
       sys_mbox_trypost(&conn->acceptmbox, msg);
+#endif
     }
   }
 }
@@ -1118,6 +1120,7 @@ lwip_netconn_do_delconn(void *m)
 {
   struct api_msg *msg = (struct api_msg *)m;
 
+#if LWIP_TCP
   enum netconn_state state = msg->conn->state;
   LWIP_ASSERT("netconn state error", /* this only happens for TCP netconns */
               (state == NETCONN_NONE) || (NETCONNTYPE_GROUP(msg->conn->type) == NETCONN_TCP));
@@ -1146,9 +1149,10 @@ lwip_netconn_do_delconn(void *m)
     msg->err = ERR_INPROGRESS;
   } else
 #endif /* LWIP_NETCONN_FULLDUPLEX */
+#endif /* LWIP_TCP */
   {
     LWIP_ASSERT("blocking connect in progress",
-                (state != NETCONN_CONNECT) || IN_NONBLOCKING_CONNECT(msg->conn));
+                (msg->conn->state != NETCONN_CONNECT) || IN_NONBLOCKING_CONNECT(msg->conn));
     msg->err = ERR_OK;
 #if LWIP_NETCONN_FULLDUPLEX
     /* Mark mboxes invalid */
