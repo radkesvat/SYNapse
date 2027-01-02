@@ -111,7 +111,8 @@ altcp_tcp_recv(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err)
     }
   }
   if (p != NULL) {
-    /* prevent memory leaks */
+    /* Match tcp_recv_null when the application discards incoming data. */
+    tcp_recved(tpcb, p->tot_len);
     pbuf_free(p);
   }
   return ERR_OK;

@@ -324,7 +324,7 @@ test_bindings(struct stack *first, struct stack *second)
 }
 
 #if LWIP_ALTCP
-enum receive_case { GREETING, RETRY_GREETING, CLOSE_CONNECTED, ABORT_CONNECTED, EARLY_EOF };
+enum receive_case { DISCARD, GREETING, RETRY_GREETING, CLOSE_CONNECTED, ABORT_CONNECTED, EARLY_EOF };
 
 struct receiver {
   enum receive_case action;
@@ -369,7 +369,7 @@ receiver_connected(void *arg, struct altcp_pcb *conn, err_t err)
   } else if (r->action == ABORT_CONNECTED) {
     altcp_abort(conn);
     return ERR_ABRT;
-  } else {
+  } else if (r->action != DISCARD) {
     altcp_recv(conn, receive_greeting);
   }
   return ERR_OK;
@@ -410,8 +410,10 @@ test_altcp_receive(enum receive_case action, u16_t split)
   r.client = tcp_new();
   client = altcp_tcp_wrap(r.client);
   CHECK(client);
-  client = altcp_proxyconnect_new(&proxy, client);
-  CHECK(client);
+  if (action != DISCARD) {
+    client = altcp_proxyconnect_new(&proxy, client);
+    CHECK(client);
+  }
   altcp_arg(client, &r);
   altcp_err(client, receiver_error);
   CHECK(altcp_connect(client, &proxy.proxy_addr, proxy.proxy_port, receiver_connected) == ERR_OK);
@@ -505,6 +507,7 @@ test_instance(void)
   struct pbuf *packet, *held;
 #if LWIP_ALTCP
   test_altcp_shutdown();
+  test_altcp_receive(DISCARD, 0);
   test_altcp_receive(GREETING, 0);
   test_altcp_receive(GREETING, 1);
   test_altcp_receive(GREETING, 2);
