@@ -1712,12 +1712,10 @@ tcp_output(struct tcp_pcb *pcb)
 
 output_done:
   tcp_clear_flags(pcb, TF_NAGLEMEMERR);
-#if LWIP_TCP_ACK_BATCH || LWIP_TCP_PACING || LWIP_TCP_SACK_IN
-  /* A held write or a SACKed retry cannot carry a required ACK. */
+  /* A write held by Nagle or pacing, or a SACKed retry, cannot carry a required ACK. */
   if ((pcb->flags & TF_ACK_NOW) && (pcb->state != SYN_SENT)) {
     return tcp_send_empty_ack(pcb);
   }
-#endif
   return ERR_OK;
 }
 

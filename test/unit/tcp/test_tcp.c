@@ -387,6 +387,39 @@ START_TEST(test_tcp_close_on_data_fin)
 }
 END_TEST
 
+START_TEST(test_tcp_nagle_delayed_ack)
+{
+  struct test_tcp_counters counters = { 0 };
+  struct test_tcp_txcounters tx;
+  struct netif netif;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  char byte = 'a';
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->cwnd = TCP_MSS;
+  EXPECT(tcp_write(pcb, &byte, 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  EXPECT(tcp_output(pcb) == ERR_OK);
+  EXPECT(tcp_write(pcb, &byte, 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  EXPECT(tcp_output(pcb) == ERR_OK);
+  EXPECT(tx.num_tx_calls == 1 && pcb->unacked && pcb->unsent);
+
+  /* The peer's first write crossed ours. Nagle still holds our second byte. */
+  memset(&tx, 0, sizeof(tx));
+  p = tcp_create_rx_segment(pcb, &byte, 1, 0, 0, TCP_ACK);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  tcp_fasttmr();
+  EXPECT(tx.num_tx_calls == 1 && tx.num_tx_bytes == IP_HLEN + TCP_HLEN);
+  EXPECT(pcb->unsent && !(pcb->flags & (TF_ACK_NOW | TF_ACK_DELAY)));
+  tcp_abort(pcb);
+}
+END_TEST
+
 START_TEST(test_tcp_active_abort)
 {
   struct test_tcp_counters counters;
@@ -2895,6 +2928,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_recv_inseq),
     TESTFUNC(test_tcp_recv_inseq_trim),
     TESTFUNC(test_tcp_passive_close),
+    TESTFUNC(test_tcp_nagle_delayed_ack),
     TESTFUNC(test_tcp_active_abort),
     TESTFUNC(test_tcp_malformed_header),
     TESTFUNC(test_tcp_fast_retx_recover),
