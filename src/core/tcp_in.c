@@ -1476,6 +1476,12 @@ tcp_receive(struct tcp_pcb *pcb)
       if (pcb->unsent == NULL) {
         /* An ACK can consume the last queued byte via a zero-window
          * probe. End persist before a sent callback can queue new data. */
+#if LWIP_TCP_CC
+        if (pcb->persist_backoff && sample != NULL) {
+          /* Only now can an empty queue indicate an application pause. */
+          tcp_pacing_update_credit(pcb, sample->now_us);
+        }
+#endif
         pcb->persist_backoff = 0;
 #if TCP_OVERSIZE
         pcb->unsent_oversize = 0;

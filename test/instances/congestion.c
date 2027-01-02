@@ -487,14 +487,18 @@ static err_t
 refill_after_probe(void *arg, struct tcp_pcb *pcb, u16_t len)
 {
   const u8_t byte = 2;
-  LWIP_UNUSED_ARG(arg);
   CHECK(len == 1 && !pcb->unsent && !pcb->unacked && !pcb->persist_backoff);
   tcp_sent(pcb, NULL);
+  if (arg) {
+    queue((struct connection *)arg, 4);
+    CHECK(!pcb->cc.app_limited);
+    return ERR_OK;
+  }
   return tcp_write(pcb, &byte, 1, TCP_WRITE_FLAG_COPY);
 }
 
 static void
-last_probe_byte(u8_t algorithm)
+last_probe_byte(u8_t algorithm, int reopen)
 {
   struct connection c;
   const u8_t byte = 1;
@@ -502,6 +506,7 @@ last_probe_byte(u8_t algorithm)
   open_peer(&c, algorithm, 0, 0);
   c.window = 0;
   input(&c, TCP_ACK, c.base, 0, 0);
+  tcp_arg(c.pcb, reopen ? &c : NULL);
   tcp_sent(c.pcb, refill_after_probe);
   CHECK(tcp_write(c.pcb, &byte, 1, TCP_WRITE_FLAG_COPY) == ERR_OK);
   flush(&c);
@@ -515,13 +520,25 @@ last_probe_byte(u8_t algorithm)
     }
     CHECK(c.sent == i + 1U && c.last_seq == c.base + i && c.pcb->persist_backoff > 1);
     test_advance(rtt_ms);
+    if (reopen) {
+      /* This same ACK drains the queue and lifts the window constraint.
+       * The application supplies more data in the sent callback. */
+      c.window = 65535;
+      input(&c, TCP_ACK, c.base + 1U, 0, 0);
+      flush(&c);
+      CHECK(c.sent == 5 && c.pcb->cc.in_flight == 4U * c.size);
+      test_advance(rtt_ms);
+      input(&c, TCP_ACK, c.pcb->snd_nxt, 0, 0);
+      CHECK(c.pcb->cc.delivered == 1U + 4U * c.size && !c.pcb->cc.in_flight);
+      break;
+    }
     input(&c, TCP_ACK, c.base + i + 1U, 0, 0);
     CHECK(c.pcb->cc.delivered == i + 1U && !c.pcb->cc.in_flight);
   }
   CHECK(!c.pcb->unsent && !c.pcb->unacked && !c.pcb->persist_backoff);
   test_advance(TCP_SLOW_INTERVAL);
   tcp_slowtmr();
-  CHECK(c.sent == 2 && !c.pcb->persist_probe);
+  CHECK(c.sent == (reopen ? 5U : 2U) && !c.pcb->persist_probe);
   stop(&c);
 }
 
@@ -1135,7 +1152,8 @@ exercise(u8_t algorithm)
   window_probe(algorithm, 1);
   window_probe(algorithm, 0);
   one_byte_window(algorithm);
-  last_probe_byte(algorithm);
+  last_probe_byte(algorithm, 0);
+  last_probe_byte(algorithm, 1);
   ack_before_pacing_timer(algorithm);
   timeout_recovery(algorithm, 0);
 #if LWIP_TCP_RACK && LWIP_TCP_TIMESTAMPS
