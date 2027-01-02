@@ -194,6 +194,31 @@ repeat(void *arg)
   notice(arg);
   CHECK(sys_timeout_try(0, repeat, arg) == ERR_OK);
 }
+
+static void
+cancel_paced(void *arg)
+{
+  struct tcp_pcb *pcb = (struct tcp_pcb *)arg;
+  CHECK(pcb->pacing.prev != NULL);
+  tcp_pacing_cancel(pcb);
+}
+
+static void
+cancel_at_deadline(void)
+{
+  struct tcp_pcb pcb;
+  unsigned i;
+  init_pcb(&pcb);
+  /* The first timer cancels the waiting sender. A later tie must again
+   * give the timer first choice, even without an intervening idle poll. */
+  for (i = 0; i < 2; ++i) {
+    arm(&pcb, 1000);
+    CHECK(sys_timeout_try(1, cancel_paced, &pcb) == ERR_OK);
+    test_advance(1);
+    CHECK(lwip_instance_poll(lwip_instance_current(), 1) == ERR_OK);
+    CHECK(!pcb.pacing.prev && lwip_instance_next_timeout_us(lwip_instance_current()) != 0);
+  }
+}
 #else
 static void
 advance_clock(void *arg)
@@ -486,6 +511,9 @@ test_pacing(void)
 #endif
 #if LWIP_MULTI_INSTANCE
   isolation();
+#if LWIP_TIMERS && !LWIP_TIMERS_CUSTOM
+  cancel_at_deadline();
+#endif
 #endif
   paced_output();
 }
