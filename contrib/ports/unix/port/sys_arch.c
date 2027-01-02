@@ -248,12 +248,10 @@ void sys_check_core_locking(void)
   /* Embedded systems should check we are NOT in an interrupt context here */
 
   if (lwip_tcpip_thread_id != 0) {
-    pthread_t current_thread_id = pthread_self();
-
 #if LWIP_TCPIP_CORE_LOCKING
-    LWIP_ASSERT("Function called without core lock", current_thread_id == lwip_core_lock_holder_thread_id);
+    LWIP_ASSERT("Function called without core lock", pthread_self() == lwip_core_lock_holder_thread_id);
 #else /* LWIP_TCPIP_CORE_LOCKING */
-    LWIP_ASSERT("Function called from wrong thread", current_thread_id == lwip_tcpip_thread_id);
+    LWIP_ASSERT("Function called from wrong thread", pthread_self() == lwip_tcpip_thread_id);
 #endif /* LWIP_TCPIP_CORE_LOCKING */
   }
 }
@@ -695,8 +693,10 @@ sys_thread_sem_alloc(void)
   LWIP_ASSERT("failed to allocate memory for TLS semaphore", sem != NULL);
   err = sys_sem_new(sem, 0);
   LWIP_ASSERT("failed to initialise TLS semaphore", err == ERR_OK);
+  LWIP_UNUSED_ARG(err);
   ret = pthread_setspecific(sys_thread_sem_key, sem);
   LWIP_ASSERT("failed to initialise TLS semaphore storage", ret == 0);
+  LWIP_UNUSED_ARG(ret);
   return sem;
 }
 
@@ -716,6 +716,7 @@ sys_arch_netconn_sem_alloc(void)
 {
   sys_sem_t* sem = sys_thread_sem_alloc();
   LWIP_DEBUGF(SYS_DEBUG, ("sys_thread_sem created s=%p\n", (void*)sem));
+  LWIP_UNUSED_ARG(sem);
 }
 
 void
@@ -727,6 +728,7 @@ sys_arch_netconn_sem_free(void)
   sys_thread_sem_free(sem);
   ret = pthread_setspecific(sys_thread_sem_key, NULL);
   LWIP_ASSERT("failed to de-init TLS semaphore storage", ret == 0);
+  LWIP_UNUSED_ARG(ret);
 }
 #endif /* LWIP_NETCONN_SEM_PER_THREAD */
 
