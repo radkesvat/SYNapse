@@ -272,9 +272,14 @@ altcp_proxyconnect_lower_recv(void *arg, struct altcp_pcb *inner_conn, struct pb
   if (!(state->flags & ALTCP_PROXYCONNECT_FLAGS_HANDSHAKE_DONE)) {
     u16_t header_len;
     if (p == NULL) {
+      altcp_err_fn failed = conn->err;
+      void *app_arg = conn->arg;
       if (altcp_close(conn) != ERR_OK) {
         altcp_abort(conn);
         return ERR_ABRT;
+      }
+      if (failed) {
+        failed(app_arg, ERR_CLSD);
       }
       return ERR_OK;
     }

@@ -324,7 +324,7 @@ test_bindings(struct stack *first, struct stack *second)
 }
 
 #if LWIP_ALTCP
-enum receive_case { GREETING, RETRY_GREETING, CLOSE_CONNECTED, ABORT_CONNECTED };
+enum receive_case { GREETING, RETRY_GREETING, CLOSE_CONNECTED, ABORT_CONNECTED, EARLY_EOF };
 
 struct receiver {
   enum receive_case action;
@@ -417,27 +417,33 @@ test_altcp_receive(enum receive_case action, u16_t split)
   CHECK(altcp_connect(client, &proxy.proxy_addr, proxy.proxy_port, receiver_connected) == ERR_OK);
   CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK && r.server);
   CHECK(tcp_close(listener) == ERR_OK);
-  if (offset) {
-    CHECK(tcp_write(r.server, reply, offset, TCP_WRITE_FLAG_COPY) == ERR_OK);
-    CHECK(tcp_output(r.server) == ERR_OK);
-    CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK && !r.connected);
-  }
-  CHECK(tcp_write(r.server, reply + offset, (u16_t)(len - offset), TCP_WRITE_FLAG_COPY) == ERR_OK);
-  CHECK(tcp_output(r.server) == ERR_OK);
-  CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK);
-  CHECK(r.connected == 1);
-  if (action == RETRY_GREETING) {
-    CHECK(r.received == 1 && r.client->refused_data);
-    test_advance(TCP_TMR_INTERVAL);
+  if (action == EARLY_EOF) {
+    CHECK(tcp_close(r.server) == ERR_OK);
     CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK);
-    CHECK(r.received == 2 && !r.client->refused_data);
+    CHECK(!r.connected && r.error == ERR_CLSD);
   } else {
-    CHECK(r.received == (action == GREETING ? 1U : 0U));
-  }
-  CHECK(r.error == (action == ABORT_CONNECTED ? ERR_ABRT : ERR_OK));
-  if (action != CLOSE_CONNECTED && action != ABORT_CONNECTED) {
-    CHECK(r.client->rcv_wnd == TCP_WND_MAX(r.client));
-    CHECK(altcp_close(client) == ERR_OK);
+    if (offset) {
+      CHECK(tcp_write(r.server, reply, offset, TCP_WRITE_FLAG_COPY) == ERR_OK);
+      CHECK(tcp_output(r.server) == ERR_OK);
+      CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK && !r.connected);
+    }
+    CHECK(tcp_write(r.server, reply + offset, (u16_t)(len - offset), TCP_WRITE_FLAG_COPY) == ERR_OK);
+    CHECK(tcp_output(r.server) == ERR_OK);
+    CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK);
+    CHECK(r.connected == 1);
+    if (action == RETRY_GREETING) {
+      CHECK(r.received == 1 && r.client->refused_data);
+      test_advance(TCP_TMR_INTERVAL);
+      CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK);
+      CHECK(r.received == 2 && !r.client->refused_data);
+    } else {
+      CHECK(r.received == (action == GREETING ? 1U : 0U));
+    }
+    CHECK(r.error == (action == ABORT_CONNECTED ? ERR_ABRT : ERR_OK));
+    if (action != CLOSE_CONNECTED && action != ABORT_CONNECTED) {
+      CHECK(r.client->rcv_wnd == TCP_WND_MAX(r.client));
+      CHECK(altcp_close(client) == ERR_OK);
+    }
   }
   lwip_instance_leave(owner.instance);
   CHECK(lwip_instance_destroy(owner.instance) == ERR_OK);
@@ -506,6 +512,7 @@ test_instance(void)
   test_altcp_receive(RETRY_GREETING, 0);
   test_altcp_receive(CLOSE_CONNECTED, 0);
   test_altcp_receive(ABORT_CONNECTED, 0);
+  test_altcp_receive(EARLY_EOF, 0);
 #endif
   start(&a);
   start(&b);
