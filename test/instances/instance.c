@@ -8,6 +8,9 @@
 #include "lwip/udp.h"
 #if LWIP_ALTCP
 #include "lwip/altcp.h"
+#include "lwip/altcp_tcp.h"
+#include "lwip/apps/altcp_proxyconnect.h"
+#include "lwip/priv/tcp_priv.h"
 #include "lwip/stats.h"
 #endif
 #include <string.h>
@@ -321,6 +324,126 @@ test_bindings(struct stack *first, struct stack *second)
 }
 
 #if LWIP_ALTCP
+enum receive_case { GREETING, RETRY_GREETING, CLOSE_CONNECTED, ABORT_CONNECTED };
+
+struct receiver {
+  enum receive_case action;
+  struct tcp_pcb *server;
+  struct tcp_pcb *client;
+  unsigned connected, received;
+  err_t error;
+};
+
+static err_t
+accept_receiver(void *arg, struct tcp_pcb *pcb, err_t err)
+{
+  struct receiver *r = (struct receiver *)arg;
+  CHECK(err == ERR_OK);
+  tcp_nagle_disable(pcb);
+  r->server = pcb;
+  return ERR_OK;
+}
+
+static err_t
+receive_greeting(void *arg, struct altcp_pcb *conn, struct pbuf *p, err_t err)
+{
+  struct receiver *r = (struct receiver *)arg;
+  CHECK(err == ERR_OK && r->connected == 1 && p && p->tot_len == 5);
+  CHECK(pbuf_memcmp(p, 0, "hello", 5) == 0);
+  CHECK(r->client->rcv_wnd == TCP_WND_MAX(r->client) - 5);
+  if (++r->received == 1 && r->action == RETRY_GREETING) {
+    return ERR_MEM;
+  }
+  altcp_recved(conn, p->tot_len);
+  pbuf_free(p);
+  return ERR_OK;
+}
+
+static err_t
+receiver_connected(void *arg, struct altcp_pcb *conn, err_t err)
+{
+  struct receiver *r = (struct receiver *)arg;
+  CHECK(err == ERR_OK && ++r->connected == 1);
+  if (r->action == CLOSE_CONNECTED) {
+    CHECK(altcp_close(conn) == ERR_OK);
+  } else if (r->action == ABORT_CONNECTED) {
+    altcp_abort(conn);
+    return ERR_ABRT;
+  } else {
+    altcp_recv(conn, receive_greeting);
+  }
+  return ERR_OK;
+}
+
+static void
+receiver_error(void *arg, err_t err)
+{
+  struct receiver *r = (struct receiver *)arg;
+  CHECK(!r->error && err != ERR_OK);
+  r->error = err;
+}
+
+/* Use the stack's loopback interface so a declined greeting goes through
+ * the same TCP redelivery path as ordinary application data. */
+static void
+test_altcp_receive(enum receive_case action, u16_t split)
+{
+  static const char reply[] = "HTTP/1.1 200 Connection Established\r\n\r\nhello";
+  struct altcp_proxyconnect_config proxy = { 0 };
+  struct receiver r = { 0 };
+  struct stack owner = { 0 };
+  struct tcp_pcb *listener;
+  struct altcp_pcb *client;
+  const u16_t len = sizeof(reply) - 1;
+  u16_t offset = split ? (u16_t)(len - 5 - split) : 0;
+  r.action = action;
+  start(&owner);
+  CHECK(lwip_instance_enter(owner.instance) == ERR_OK);
+  IP_ADDR4(&proxy.proxy_addr, 127, 0, 0, 1);
+  proxy.proxy_port = 3210;
+  listener = tcp_new();
+  CHECK(listener && tcp_bind(listener, &proxy.proxy_addr, proxy.proxy_port) == ERR_OK);
+  listener = tcp_listen(listener);
+  CHECK(listener);
+  tcp_arg(listener, &r);
+  tcp_accept(listener, accept_receiver);
+  r.client = tcp_new();
+  client = altcp_tcp_wrap(r.client);
+  CHECK(client);
+  client = altcp_proxyconnect_new(&proxy, client);
+  CHECK(client);
+  altcp_arg(client, &r);
+  altcp_err(client, receiver_error);
+  CHECK(altcp_connect(client, &proxy.proxy_addr, proxy.proxy_port, receiver_connected) == ERR_OK);
+  CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK && r.server);
+  CHECK(tcp_close(listener) == ERR_OK);
+  if (offset) {
+    CHECK(tcp_write(r.server, reply, offset, TCP_WRITE_FLAG_COPY) == ERR_OK);
+    CHECK(tcp_output(r.server) == ERR_OK);
+    CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK && !r.connected);
+  }
+  CHECK(tcp_write(r.server, reply + offset, (u16_t)(len - offset), TCP_WRITE_FLAG_COPY) == ERR_OK);
+  CHECK(tcp_output(r.server) == ERR_OK);
+  CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK);
+  CHECK(r.connected == 1);
+  if (action == RETRY_GREETING) {
+    CHECK(r.received == 1 && r.client->refused_data);
+    test_advance(TCP_TMR_INTERVAL);
+    CHECK(lwip_instance_poll(owner.instance, 32) == ERR_OK);
+    CHECK(r.received == 2 && !r.client->refused_data);
+  } else {
+    CHECK(r.received == (action == GREETING ? 1U : 0U));
+  }
+  CHECK(r.error == (action == ABORT_CONNECTED ? ERR_ABRT : ERR_OK));
+  if (action != CLOSE_CONNECTED && action != ABORT_CONNECTED) {
+    CHECK(r.client->rcv_wnd == TCP_WND_MAX(r.client));
+    CHECK(altcp_close(client) == ERR_OK);
+  }
+  lwip_instance_leave(owner.instance);
+  CHECK(lwip_instance_destroy(owner.instance) == ERR_OK);
+  free(owner.storage);
+}
+
 static void
 test_altcp_shutdown(void)
 {
@@ -376,6 +499,13 @@ test_instance(void)
   struct pbuf *packet, *held;
 #if LWIP_ALTCP
   test_altcp_shutdown();
+  test_altcp_receive(GREETING, 0);
+  test_altcp_receive(GREETING, 1);
+  test_altcp_receive(GREETING, 2);
+  test_altcp_receive(GREETING, 3);
+  test_altcp_receive(RETRY_GREETING, 0);
+  test_altcp_receive(CLOSE_CONNECTED, 0);
+  test_altcp_receive(ABORT_CONNECTED, 0);
 #endif
   start(&a);
   start(&b);

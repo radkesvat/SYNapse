@@ -51,6 +51,7 @@ foreach(name IN ITEMS singleton private shared)
 endforeach()
 foreach(name IN ITEMS private shared)
     target_compile_definitions(${name} PRIVATE LWIP_ALTCP=1)
+    target_sources(${name} PRIVATE "${lwip}/src/apps/http/altcp_proxyconnect.c")
 endforeach()
 
 add_raw_test(shared_pools main.c 1 1 0)

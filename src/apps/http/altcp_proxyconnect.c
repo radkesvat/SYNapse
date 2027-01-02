@@ -67,6 +67,9 @@ typedef struct altcp_proxyconnect_state_s
   u16_t outer_port;
   struct altcp_proxyconnect_config *conf;
   u8_t flags;
+  u8_t matched;
+  u16_t header_len;
+  u8_t *closed_in_callback;
 } altcp_proxyconnect_state_t;
 
 /* Variable prototype, the actual declaration is at the end of this file
@@ -179,10 +182,66 @@ altcp_proxyconnect_lower_connected(void *arg, struct altcp_pcb *inner_conn, err_
   return ERR_VAL;
 }
 
-/** Recv callback from lower connection (i.e. TCP)
- * This one mainly differs between connection setup (wait for proxy OK string)
- * and application phase (data is passed on to the application).
- */
+/* Keep only the matched prefix of the delimiter between deliveries.
+ * Return the header bytes in this delivery, or zero if it continues. */
+static u16_t
+altcp_proxyconnect_header_end(altcp_proxyconnect_state_t *state, const struct pbuf *p)
+{
+  static const char end[] = "\r\n\r\n";
+  u16_t count = 0;
+  for (; p; p = p->next) {
+    const u8_t *data = (const u8_t *)p->payload;
+    u16_t i;
+    for (i = 0; i < p->len; ++i) {
+      if (data[i] == end[state->matched]) {
+        if (++state->matched == sizeof(end) - 1) {
+          return (u16_t)(count + i + 1);
+        }
+      } else {
+        state->matched = (data[i] == '\r');
+      }
+    }
+    count = (u16_t)(count + p->len);
+  }
+  return 0;
+}
+
+/* The inner layer retries the original pbuf on refusal. Detach the
+ * header only for the duration of the application callback, then free
+ * it on acceptance or restore the original chain for redelivery. */
+static err_t
+altcp_proxyconnect_deliver(struct altcp_pcb *conn, altcp_proxyconnect_state_t *state, struct pbuf *p)
+{
+  struct pbuf *data = p, *prev = NULL;
+  u16_t header_len = state->header_len;
+  u16_t offset = header_len;
+  err_t err;
+  while (offset >= data->len) {
+    offset = (u16_t)(offset - data->len);
+    prev = data;
+    data = data->next;
+  }
+  if (prev) {
+    prev->next = NULL;
+  }
+  pbuf_remove_header(data, offset);
+  state->header_len = 0;
+  err = conn->recv(conn->arg, conn, data, ERR_OK);
+  if (err == ERR_OK || err == ERR_ABRT) {
+    if (prev) {
+      pbuf_free(p);
+    }
+  } else {
+    pbuf_add_header_force(data, offset);
+    if (prev) {
+      prev->next = data;
+    }
+    state->header_len = header_len;
+  }
+  return err;
+}
+
+/** Receive the CONNECT response followed by the application stream. */
 static err_t
 altcp_proxyconnect_lower_recv(void *arg, struct altcp_pcb *inner_conn, struct pbuf *p, err_t err)
 {
@@ -210,37 +269,59 @@ altcp_proxyconnect_lower_recv(void *arg, struct altcp_pcb *inner_conn, struct pb
     altcp_close(inner_conn);
     return ERR_CLSD;
   }
-  if (state->flags & ALTCP_PROXYCONNECT_FLAGS_HANDSHAKE_DONE) {
-    /* application phase, just pass this through */
-    if (conn->recv) {
-      return conn->recv(conn->arg, conn, p, err);
-    }
-    pbuf_free(p);
-    return ERR_OK;
-  } else {
-    /* setup phase */
-    /* handle NULL pbuf (inner connection closed) */
+  if (!(state->flags & ALTCP_PROXYCONNECT_FLAGS_HANDSHAKE_DONE)) {
+    u16_t header_len;
     if (p == NULL) {
       if (altcp_close(conn) != ERR_OK) {
         altcp_abort(conn);
         return ERR_ABRT;
       }
       return ERR_OK;
-    } else {
-      /* @todo: parse setup phase rx data
-         for now, we just wait for the end of the header... */
-      u16_t idx = pbuf_memfind(p, "\r\n\r\n", 4, 0);
+    }
+    header_len = altcp_proxyconnect_header_end(state, p);
+    if (!header_len) {
       altcp_recved(inner_conn, p->tot_len);
       pbuf_free(p);
-      if (idx != 0xFFFF) {
-        state->flags |= ALTCP_PROXYCONNECT_FLAGS_HANDSHAKE_DONE;
-        if (conn->connected) {
-          return conn->connected(conn->arg, conn, ERR_OK);
-        }
+      return ERR_OK;
+    }
+    altcp_recved(inner_conn, header_len);
+    state->flags |= ALTCP_PROXYCONNECT_FLAGS_HANDSHAKE_DONE;
+    if (header_len == p->tot_len) {
+      pbuf_free(p);
+      if (conn->connected && conn->connected(conn->arg, conn, ERR_OK) == ERR_ABRT) {
+        return ERR_ABRT;
       }
       return ERR_OK;
     }
+    state->header_len = header_len;
+    if (conn->connected) {
+      /* A successful close inside connected() also returns ERR_OK.
+       * Only deliver the trailing bytes if the connection survived. */
+      u8_t closed = 0;
+      state->closed_in_callback = &closed;
+      err = conn->connected(conn->arg, conn, ERR_OK);
+      if (closed) {
+        pbuf_free(p);
+        return err == ERR_ABRT ? ERR_ABRT : ERR_OK;
+      }
+      state->closed_in_callback = NULL;
+      if (err != ERR_OK) {
+        return err;
+      }
+    }
   }
+  if (conn->recv) {
+    if (state->header_len) {
+      return altcp_proxyconnect_deliver(conn, state, p);
+    }
+    return conn->recv(conn->arg, conn, p, err);
+  }
+  if (p != NULL) {
+    altcp_recved(inner_conn, (u16_t)(p->tot_len - state->header_len));
+    state->header_len = 0;
+    pbuf_free(p);
+  }
+  return ERR_OK;
 }
 
 /** Sent callback from lower connection (i.e. TCP)
@@ -495,9 +576,11 @@ altcp_proxyconnect_abort(struct altcp_pcb *conn)
 {
   if (conn != NULL) {
     if (conn->inner_conn != NULL) {
+      /* The lower error callback releases this layer on abort. */
       altcp_abort(conn->inner_conn);
+    } else {
+      altcp_free(conn);
     }
-    altcp_free(conn);
   }
 }
 
@@ -545,10 +628,12 @@ altcp_proxyconnect_write(struct altcp_pcb *conn, const void *dataptr, u16_t len,
 static void
 altcp_proxyconnect_dealloc(struct altcp_pcb *conn)
 {
-  /* clean up and free tls state */
   if (conn) {
     altcp_proxyconnect_state_t *state = (altcp_proxyconnect_state_t *)conn->state;
     if (state) {
+      if (state->closed_in_callback) {
+        *state->closed_in_callback = 1;
+      }
       altcp_proxyconnect_state_free(state);
       conn->state = NULL;
     }
