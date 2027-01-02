@@ -420,6 +420,33 @@ START_TEST(test_tcp_nagle_delayed_ack)
 }
 END_TEST
 
+START_TEST(test_tcp_ack_at_zero_window)
+{
+  struct test_tcp_counters counters = { 0 };
+  struct test_tcp_txcounters tx;
+  struct netif netif;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  LWIP_UNUSED_ARG(_i);
+
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  pcb = test_tcp_new_counters_pcb(&counters);
+  EXPECT_RET(pcb != NULL);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  pcb->rcv_wnd = pcb->rcv_ann_wnd = 0;
+  p = tcp_create_rx_segment(pcb, NULL, 0, 0, 0, TCP_ACK);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(tx.num_tx_calls == 0);
+  /* A probe one sequence number behind still requires an ACK. */
+  p = tcp_create_rx_segment(pcb, NULL, 0, (u32_t)-1, 0, TCP_ACK);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(tx.num_tx_calls == 1);
+  tcp_abort(pcb);
+}
+END_TEST
+
 START_TEST(test_tcp_active_abort)
 {
   struct test_tcp_counters counters;
@@ -2929,6 +2956,7 @@ tcp_suite(void)
     TESTFUNC(test_tcp_recv_inseq_trim),
     TESTFUNC(test_tcp_passive_close),
     TESTFUNC(test_tcp_nagle_delayed_ack),
+    TESTFUNC(test_tcp_ack_at_zero_window),
     TESTFUNC(test_tcp_active_abort),
     TESTFUNC(test_tcp_malformed_header),
     TESTFUNC(test_tcp_fast_retx_recover),

@@ -2097,9 +2097,10 @@ tcp_receive(struct tcp_pcb *pcb)
       tcp_send_empty_ack(pcb);
     }
   } else {
-    /* Segments with length 0 is taken care of here. Segments that
-       fall out of the window are ACKed. */
-    if (!TCP_SEQ_BETWEEN(tcp_in.seqno, pcb->rcv_nxt, pcb->rcv_nxt + pcb->rcv_wnd - 1)) {
+    /* An empty segment at RCV.NXT is acceptable even at zero window
+     * (RFC 9293, Table 5). Still answer out-of-window probes. */
+    if ((tcp_in.tcplen != 0 || tcp_in.seqno != pcb->rcv_nxt) &&
+        !TCP_SEQ_BETWEEN(tcp_in.seqno, pcb->rcv_nxt, pcb->rcv_nxt + pcb->rcv_wnd - 1)) {
       tcp_ack_now(pcb);
     }
   }
