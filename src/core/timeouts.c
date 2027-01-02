@@ -225,9 +225,22 @@ void
 tcp_sender_timer_changed(void)
 {
   if (sender_wakeup != NULL) {
-    u32_t delay = sys_timeouts_sleeptime();
-    if (delay != SYS_TIMEOUTS_SLEEPTIME_INFINITE &&
-        (sender_wait_forever || TIME_LESS_THAN(sys_now() + delay, sender_wait_until))) {
+    /* Compare the actual deadlines. Reconstructing one from a relative
+     * delay and a later clock sample can hide an earlier timeout. */
+    u32_t due;
+    int earlier = next_deadline(&due) != TIMEOUT_NONE &&
+                  (sender_wait_forever || TIME_LESS_THAN(due, sender_wait_until));
+#if LWIP_TCP && LWIP_TCP_PACING
+    if (!earlier) {
+      /* The pacer can use a separate clock. Sample the mailbox clock
+       * first so elapsed time cannot postpone a necessary wake. */
+      u32_t now = sys_now();
+      u32_t delay = tcp_pacing_delay_ms(tcp_pacing_sleeptime_us());
+      earlier = delay != SYS_TIMEOUTS_SLEEPTIME_INFINITE &&
+                (sender_wait_forever || TIME_LESS_THAN(now + delay, sender_wait_until));
+    }
+#endif
+    if (earlier) {
       sender_wakeup();
       sender_wakeup = NULL;
     }

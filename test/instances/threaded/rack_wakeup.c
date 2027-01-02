@@ -17,6 +17,8 @@
 
 static int finite_wait;
 static u32_t now = 0xfffffffcU;
+static int ticking;
+static unsigned wakes;
 static sem_t entered;
 static pthread_t worker;
 static lwip_thread_fn start;
@@ -52,7 +54,7 @@ init_netif(struct netif *netif)
 u32_t
 __wrap_sys_now(void)
 {
-  return now;
+  return ticking ? now++ : now;
 }
 
 static void *
@@ -109,6 +111,30 @@ unexpected(void *arg)
 {
   LWIP_UNUSED_ARG(arg);
   abort();
+}
+
+static void
+record_wake(void)
+{
+  ++wakes;
+}
+
+static void
+check_changed_deadline(u32_t delay)
+{
+  wakes = 0;
+  sys_timeout(1000, unexpected, NULL);
+  CHECK(tcp_sender_timer_wait(record_wake) == 1000);
+  /* Reuse the same timer slot while the worker keeps its original wait.
+   * The clock may advance between calculating the relative wait and
+   * comparing the deadline with the one already in use. */
+  sys_untimeout(unexpected, NULL);
+  ticking = 1;
+  sys_timeout(delay, unexpected, &wakes);
+  ticking = 0;
+  CHECK(wakes == (delay < 1000U));
+  tcp_sender_timer_wait(NULL);
+  sys_untimeout(unexpected, &wakes);
 }
 
 static void
@@ -184,6 +210,9 @@ main(int argc, char **argv)
   sys_check_timeouts();
 #endif
   CHECK(sys_timeouts_sleeptime() == SYS_TIMEOUTS_SLEEPTIME_INFINITE);
+  check_changed_deadline(999);
+  check_changed_deadline(1000);
+  check_changed_deadline(1001);
   UNLOCK_TCPIP_CORE();
   sys_mbox_free(mailbox);
   sys_mbox_set_invalid(mailbox);
