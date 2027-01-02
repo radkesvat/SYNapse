@@ -334,6 +334,8 @@ tcp_seg_add_chksum(u16_t chksum, u16_t len, u16_t *seg_chksum,
 }
 #endif /* TCP_CHECKSUM_ON_COPY */
 
+static err_t tcp_prepare_early_segment(struct tcp_pcb *pcb);
+
 /** Checks if tcp_write is allowed or not (checks state, snd_buf and snd_queuelen).
  *
  * @param pcb the tcp pcb to check for
@@ -362,6 +364,17 @@ tcp_write_checks(struct tcp_pcb *pcb, u16_t len)
                 len, pcb->snd_buf));
     tcp_set_flags(pcb, TF_NAGLEMEMERR);
     return ERR_MEM;
+  }
+
+  /* A connected or sent callback can run before tcp_output. Give an
+   * already accepted write the first free descriptor for its MSS split.
+   * Otherwise the new write can fill the pool with nothing in flight
+   * to free a descriptor. Do this before sizing the new write. */
+  if (pcb->unsent && (pcb->unsent->flags & TF_SEG_EARLY) && pcb->state != SYN_SENT && !pcb->unacked) {
+    err_t err = tcp_prepare_early_segment(pcb);
+    if (err != ERR_OK) {
+      return err;
+    }
   }
 
   LWIP_DEBUGF(TCP_QLEN_DEBUG, ("tcp_write: queuelen: %"TCPWNDSIZE_F"\n", (tcpwnd_size_t)pcb->snd_queuelen));
@@ -394,10 +407,6 @@ tcp_tail_can_extend(const struct tcp_pcb *pcb, const struct tcp_seg *seg)
 {
   u32_t seq = lwip_ntohl(seg->tcphdr->seqno);
   if (seq + TCP_TCPLEN(seg) != pcb->snd_lbb) {
-    return 0;
-  }
-  if ((seg->flags & TF_SEG_EARLY) && pcb->state != SYN_SENT) {
-    /* A connected callback can write before the old options are resized. */
     return 0;
   }
 #if LWIP_TCP_SACK_IN
@@ -545,7 +554,11 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
        snd_wnd_max / 2. Queued segments are not resegmented here, they just
        cannot grow any further. */
     unsent_optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(last_unsent->flags, pcb);
-    if (mss_local > last_unsent->len + unsent_optlen && tcp_tail_can_extend(pcb, last_unsent)) {
+    /* Only a FIN can be appended before the negotiated options have been
+     * applied. It needs no extra storage and follows the last split. */
+    if (mss_local > last_unsent->len + unsent_optlen &&
+        (pcb->state == SYN_SENT || !(last_unsent->flags & TF_SEG_EARLY)) &&
+        tcp_tail_can_extend(pcb, last_unsent)) {
       space = (u16_t)(mss_local - (last_unsent->len + unsent_optlen));
     } else {
       space = 0;

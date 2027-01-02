@@ -2415,6 +2415,67 @@ END_TEST
 static void *held_segments[MEMP_NUM_TCP_SEG];
 
 static err_t
+fill_queue_on_connect(void *arg, struct tcp_pcb *pcb, err_t err)
+{
+  int *write_more = (int *)arg;
+  EXPECT(err == ERR_OK);
+  if (*write_more) {
+    u32_t end = pcb->snd_lbb;
+    tcpwnd_size_t available = tcp_sndbuf(pcb);
+    /* With only one descriptor free, even a one-byte write would
+     * prevent the first queued segment from being split. */
+    EXPECT(tcp_write(pcb, tx_data + 200, 1, TCP_WRITE_FLAG_COPY) == ERR_MEM);
+    EXPECT(pcb->snd_lbb == end && tcp_sndbuf(pcb) == available);
+  }
+  EXPECT(tcp_shutdown(pcb, 0, 1) == ERR_OK);
+  return ERR_OK;
+}
+
+START_TEST(test_tcp_early_write_last_slot)
+{
+  const u8_t opts[] = { 2, 4, 0, 100 };
+  struct netif netif;
+  struct test_tcp_txcounters tx;
+  struct tcp_pcb *pcb;
+  struct pbuf *p;
+  unsigned i;
+  int write_more = _i;
+  u32_t base;
+
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  pcb = tcp_new();
+  EXPECT_RET(pcb != NULL);
+  tcp_arg(pcb, &write_more);
+  EXPECT(tcp_connect(pcb, &test_remote_ip, TEST_REMOTE_PORT, fill_queue_on_connect) == ERR_OK);
+  base = pcb->snd_nxt;
+  EXPECT(tcp_write(pcb, tx_data, 200, TCP_WRITE_FLAG_COPY) == ERR_OK);
+  /* The SYN and the early write occupy the two remaining slots.
+   * Other connections need not release anything for this one to drain. */
+  for (i = 0; i < MEMP_NUM_TCP_SEG - 2; ++i) {
+    held_segments[i] = memp_malloc(MEMP_TCP_SEG);
+    EXPECT_RET(held_segments[i] != NULL);
+  }
+  p = tcp_create_rx_segment_opt(pcb, NULL, 0, 0, 1, TCP_SYN | TCP_ACK, TCP_WND, opts, sizeof(opts));
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(pcb->snd_nxt == base + 201 && !pcb->unsent);
+  EXPECT_RET(pcb->unacked && pcb->unacked->next);
+  EXPECT(pcb->unacked->len == 100 && pcb->unacked->next->len == 100);
+  EXPECT(!(TCPH_FLAGS(pcb->unacked->tcphdr) & TCP_FIN));
+  EXPECT(TCPH_FLAGS(pcb->unacked->next->tcphdr) & TCP_FIN);
+  p = tcp_create_rx_segment(pcb, NULL, 0, 0, 201, TCP_ACK);
+  EXPECT_RET(p != NULL);
+  test_tcp_input(p, &netif);
+  EXPECT(!pcb->unacked && !pcb->snd_queuelen && tcp_sndbuf(pcb) == TCP_SND_BUF);
+  while (i) {
+    --i;
+    memp_free(MEMP_TCP_SEG, held_segments[i]);
+  }
+  tcp_abort(pcb);
+}
+END_TEST
+
+static err_t
 hold_segments_on_connect(void *arg, struct tcp_pcb *pcb, err_t err)
 {
   unsigned i;
@@ -2878,6 +2939,12 @@ tcp_suite(void)
   tcase_add_checked_fixture(tc, tcp_setup, tcp_teardown);
   tcase_add_loop_test(tc, test_tcp_close_on_data_fin, 0, 3);
   suite_add_tcase(s, tc);
+#if !MEMP_MEM_MALLOC
+  tc = tcase_create("TCP early write at pool capacity");
+  tcase_add_checked_fixture(tc, tcp_setup, tcp_teardown);
+  tcase_add_loop_test(tc, test_tcp_early_write_last_slot, 0, 2);
+  suite_add_tcase(s, tc);
+#endif
 #if LWIP_TCP_TIMESTAMPS
   tc = tcase_create("TCP timestamp padding");
   tcase_add_checked_fixture(tc, tcp_setup, tcp_teardown);
