@@ -82,6 +82,9 @@ struct lowpan6_reass_helper {
   struct lowpan6_reass_helper *next_packet;
   struct pbuf *reass;
   struct pbuf *frags;
+#if LWIP_MULTI_INSTANCE
+  u32_t netif_generation;
+#endif
   u8_t timer;
   struct lowpan6_link_addr sender_addr;
   u16_t datagram_size;
@@ -333,6 +336,22 @@ lowpan6_calc_crc(const void* buf, u16_t len)
 
 /* Fragmentation specific functions: */
 
+static int
+lowpan6_same_sender(const struct lowpan6_reass_helper *lrh, const struct netif *netif,
+                    const struct lowpan6_link_addr *src)
+{
+#if LWIP_MULTI_INSTANCE
+  /* Fragment tags and short addresses are local to the receiving link. */
+  if (lrh->netif_generation != netif->generation) {
+    return 0;
+  }
+#else
+  LWIP_UNUSED_ARG(netif);
+#endif
+  return lrh->sender_addr.addr_len == src->addr_len &&
+         memcmp(lrh->sender_addr.addr, src->addr, src->addr_len) == 0;
+}
+
 static void
 free_reass_datagram(struct lowpan6_reass_helper *lrh)
 {
@@ -361,15 +380,27 @@ dequeue_datagram(struct lowpan6_reass_helper *lrh, struct lowpan6_reass_helper *
 }
 
 #if LWIP_MULTI_INSTANCE
-/** Release retained fragments before the instance's packet storage goes away. */
+/* Removing the last ZEP interface stops its timer. Release fragments
+ * from the departing link without disturbing the other links. */
+void
+lwip_lowpan6_cleanup_netif(const struct netif *netif)
+{
+  struct lowpan6_reass_helper **link = &lowpan6_data.reass_list;
+  while (*link != NULL) {
+    struct lowpan6_reass_helper *entry = *link;
+    if (!netif || entry->netif_generation == netif->generation) {
+      *link = entry->next_packet;
+      free_reass_datagram(entry);
+    } else {
+      link = &entry->next_packet;
+    }
+  }
+}
+
 void
 lowpan6_cleanup(void)
 {
-  while (lowpan6_data.reass_list != NULL) {
-    struct lowpan6_reass_helper *head = lowpan6_data.reass_list;
-    dequeue_datagram(head, NULL);
-    free_reass_datagram(head);
-  }
+  lwip_lowpan6_cleanup_netif(NULL);
 }
 #endif
 
@@ -750,8 +781,7 @@ lowpan6_input(struct pbuf *p, struct netif *netif)
     while (lrh != NULL) {
       u8_t discard = 0;
       lrh_next = lrh->next_packet;
-      if ((lrh->sender_addr.addr_len == src.addr_len) &&
-          (memcmp(lrh->sender_addr.addr, src.addr, src.addr_len) == 0)) {
+      if (lowpan6_same_sender(lrh, netif, &src)) {
         /* address match with packet in reassembly. */
         if ((datagram_tag == lrh->datagram_tag) && (datagram_size == lrh->datagram_size)) {
           /* duplicate fragment. */
@@ -811,6 +841,9 @@ lowpan6_input(struct pbuf *p, struct netif *netif)
       goto lowpan6_input_discard;
     }
     /* TODO: handle the case where we already have FRAGN received */
+#if LWIP_MULTI_INSTANCE
+    lrh->netif_generation = netif->generation;
+#endif
     lrh->next_packet = lowpan6_data.reass_list;
     lrh->timer = 2;
     lowpan6_data.reass_list = lrh;
@@ -829,9 +862,7 @@ lowpan6_input(struct pbuf *p, struct netif *netif)
     }
 
     for (lrh = lowpan6_data.reass_list; lrh != NULL; lrh_prev = lrh, lrh = lrh->next_packet) {
-      if ((lrh->sender_addr.addr_len == src.addr_len) &&
-          (memcmp(lrh->sender_addr.addr, src.addr, src.addr_len) == 0) &&
-          (datagram_tag == lrh->datagram_tag) &&
+      if (lowpan6_same_sender(lrh, netif, &src) && (datagram_tag == lrh->datagram_tag) &&
           (datagram_size == lrh->datagram_size)) {
         break;
       }

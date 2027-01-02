@@ -95,6 +95,9 @@ void lwip_timeouts_cleanup(void);
 #endif
 unsigned lwip_loopback_poll(unsigned budget);
 void lwip_netif_cleanup(struct netif *netif);
+#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_IPV6
+void lwip_lowpan6_cleanup_netif(const struct netif *netif);
+#endif
 #if LWIP_IPV4 && IP_REASSEMBLY
 void lwip_ip4_reass_cleanup(void);
 #endif

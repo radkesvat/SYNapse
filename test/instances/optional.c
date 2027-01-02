@@ -316,7 +316,21 @@ test_optional(void)
   config.zep_netif = &first;
   CHECK(netif_add_noaddr(&zep, &config, zepif_init, lowpan6_input) == &zep);
   CHECK(netif_remove_checked(&first) == ERR_USE);
-  CHECK(netif_remove_checked(&zep) == ERR_OK && zep.state == NULL);
+  {
+    struct netif other = { 0 };
+    struct pbuf *a, *b;
+    config.zep_src_udp_port = ZEPIF_DEFAULT_UDP_PORT + 1;
+    CHECK(netif_add_noaddr(&other, &config, zepif_init, lowpan6_input) == &other);
+    /* Each link can have a sender using the same short address and tag. */
+    a = queue_first_fragment(&zep);
+    b = queue_first_fragment(&other);
+    CHECK(netif_remove_checked(&zep) == ERR_OK && zep.state == NULL);
+    CHECK(a->ref == 1 && b->ref == 2);
+    CHECK(netif_remove_checked(&other) == ERR_OK);
+    CHECK(b->ref == 1);
+    pbuf_free(a);
+    pbuf_free(b);
+  }
   /* An explicit detach and an attached but unstarted client are both valid. */
   CHECK(autoip_stop(&first) == ERR_OK);
   autoip_remove_struct(&first);

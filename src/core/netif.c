@@ -963,8 +963,11 @@ lwip_netif_cleanup(struct netif *netif)
   dhcp6_disable(netif);
   dhcp6_cleanup(netif);
 #endif
-#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_IPV6 && LWIP_UDP
+#if LWIP_INSTANCE_EXTRA_NETIFS && LWIP_IPV6
+  lwip_lowpan6_cleanup_netif(netif);
+#if LWIP_UDP
   zepif_cleanup(netif);
+#endif
 #endif
   netif->mutating &= (u8_t)~LWIP_NETIF_CLEANUP;
 }
