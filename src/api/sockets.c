@@ -391,6 +391,7 @@ sock_inc_used(struct lwip_sock *sock)
   return ret;
 }
 
+#if LWIP_SOCKET_SELECT || LWIP_SOCKET_POLL
 /* Like sock_inc_used(), but called under SYS_ARCH_PROTECT lock. */
 static int
 sock_inc_used_locked(struct lwip_sock *sock)
@@ -405,6 +406,7 @@ sock_inc_used_locked(struct lwip_sock *sock)
   LWIP_ASSERT("sock->fd_used != 0", sock->fd_used != 0);
   return 1;
 }
+#endif /* LWIP_SOCKET_SELECT || LWIP_SOCKET_POLL */
 
 /* In full-duplex mode,sock->fd_used != 0 prevents a socket descriptor from being
  * released (and possibly reused) when used from more than one thread
@@ -475,6 +477,7 @@ tryget_socket_unconn(int fd)
   return ret;
 }
 
+#if LWIP_SOCKET_SELECT || LWIP_SOCKET_POLL
 /* Like tryget_socket_unconn(), but called under SYS_ARCH_PROTECT lock. */
 static struct lwip_sock *
 tryget_socket_unconn_locked(int fd)
@@ -487,6 +490,7 @@ tryget_socket_unconn_locked(int fd)
   }
   return ret;
 }
+#endif /* LWIP_SOCKET_SELECT || LWIP_SOCKET_POLL */
 
 /**
  * Same as get_socket but doesn't set errno
