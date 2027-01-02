@@ -1901,11 +1901,6 @@ tcp_process_refused_data(struct tcp_pcb *pcb)
           && (rest == NULL)
 #endif /* TCP_QUEUE_OOSEQ && LWIP_WND_SCALE */
          ) {
-        /* correct rcv_wnd as the application won't call tcp_recved()
-           for the FIN's seqno */
-        if (pcb->rcv_wnd != TCP_WND_MAX(pcb)) {
-          pcb->rcv_wnd++;
-        }
         TCP_EVENT_CLOSED(pcb, err);
         if (err == ERR_ABRT) {
           return ERR_ABRT;

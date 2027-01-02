@@ -465,6 +465,12 @@ tcp_input(struct pbuf *p, struct netif *inp)
         tcp_free(pcb);
       } else {
         err = ERR_OK;
+        /* FIN consumes sequence space, but the application only credits
+         * payload. Restore its slot once, before any callback can close
+         * the connection, even if delivery of the payload is deferred. */
+        if (tcp_in.recv_flags & TF_GOT_FIN) {
+          pcb->rcv_wnd++;
+        }
         /* If the application has registered a "sent" function to be
            called when new send buffer space is available, we call it
            now. */
@@ -549,11 +555,6 @@ tcp_input(struct pbuf *p, struct netif *inp)
             /* Delay this if we have refused data. */
             pcb->refused_data->flags |= PBUF_FLAG_TCP_FIN;
           } else {
-            /* correct rcv_wnd as the application won't call tcp_recved()
-               for the FIN's seqno */
-            if (pcb->rcv_wnd != TCP_WND_MAX(pcb)) {
-              pcb->rcv_wnd++;
-            }
             TCP_EVENT_CLOSED(pcb, err);
             if (err == ERR_ABRT) {
               goto aborted;

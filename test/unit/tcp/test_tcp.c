@@ -331,6 +331,62 @@ START_TEST(test_tcp_passive_close)
 }
 END_TEST
 
+struct close_on_data {
+  int refuse;
+  int unread;
+  int closed;
+};
+
+static err_t
+close_on_data_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
+{
+  struct close_on_data *state = (struct close_on_data *)arg;
+  EXPECT_RETX(err == ERR_OK && p != NULL && p->tot_len == 4, ERR_VAL);
+  if (state->refuse) {
+    state->refuse = 0;
+    return ERR_MEM;
+  }
+  tcp_recved(pcb, (u16_t)(p->tot_len - state->unread));
+  pbuf_free(p);
+  tcp_recv(pcb, NULL);
+  EXPECT(tcp_close(pcb) == ERR_OK);
+  state->closed++;
+  return ERR_OK;
+}
+
+/* A FIN consumes sequence space but never counts as unread payload, even
+ * when the receiver initially declines the delivery. */
+START_TEST(test_tcp_close_on_data_fin)
+{
+  struct close_on_data state = { _i == 1, _i == 2, 0 };
+  struct netif netif;
+  struct test_tcp_txcounters tx;
+  struct tcp_pcb *pcb = tcp_new();
+  struct tcp_hdr header;
+  struct pbuf *p;
+  char data[] = "done";
+  EXPECT_RET(pcb != NULL);
+  test_tcp_init_netif(&netif, &tx, &test_local_ip, &test_netmask);
+  tcp_set_state(pcb, ESTABLISHED, &test_local_ip, &test_remote_ip, TEST_LOCAL_PORT, TEST_REMOTE_PORT);
+  tcp_arg(pcb, &state);
+  tcp_recv(pcb, close_on_data_recv);
+  p = tcp_create_rx_segment(pcb, data, 4, 0, 0, TCP_ACK | TCP_FIN);
+  EXPECT_RET(p != NULL);
+  tx.copy_tx_packets = !state.refuse;
+  test_tcp_input(p, &netif);
+  if (_i == 1) {
+    EXPECT(!state.closed);
+    tx.copy_tx_packets = 1;
+    tcp_fasttmr();
+  }
+  EXPECT(state.closed == 1);
+  EXPECT_RET(tx.tx_packets != NULL);
+  EXPECT(pbuf_copy_partial(tx.tx_packets, &header, TCP_HLEN, IP_HLEN) == TCP_HLEN);
+  pbuf_free(tx.tx_packets);
+  EXPECT((TCPH_FLAGS(&header) & (TCP_RST | TCP_FIN)) == (state.unread ? TCP_RST : TCP_FIN));
+}
+END_TEST
+
 START_TEST(test_tcp_active_abort)
 {
   struct test_tcp_counters counters;
@@ -2818,8 +2874,12 @@ tcp_suite(void)
     TESTFUNC(test_tcp_persist_split_fin),
   };
   Suite *s = create_suite("TCP", tests, sizeof(tests) / sizeof(testfunc), tcp_setup, tcp_teardown);
+  TCase *tc = tcase_create("TCP close with final payload");
+  tcase_add_checked_fixture(tc, tcp_setup, tcp_teardown);
+  tcase_add_loop_test(tc, test_tcp_close_on_data_fin, 0, 3);
+  suite_add_tcase(s, tc);
 #if LWIP_TCP_TIMESTAMPS
-  TCase *tc = tcase_create("TCP timestamp padding");
+  tc = tcase_create("TCP timestamp padding");
   tcase_add_checked_fixture(tc, tcp_setup, tcp_teardown);
   tcase_add_loop_test(tc, test_tcp_write_timestamp_padding, 0,
                       2 * LWIP_ARRAYSIZE(tcp_timestamp_send_cases));
